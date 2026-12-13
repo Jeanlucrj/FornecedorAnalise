@@ -155,7 +155,10 @@ class ReportService {
     this.addTableRow(doc, 'Data de Abertura:', supplier?.openingDate ? new Date(supplier.openingDate).toLocaleDateString('pt-BR') : 'N/A');
     this.addTableRow(doc, 'Porte:', supplier?.companySize || 'N/A');
     this.addTableRow(doc, 'CNAE Principal:', `${supplier?.cnaeCode || ''} - ${supplier?.cnaeDescription || ''}`);
-    const coverage = (validation.cadastralStatus as any)?.assessment?.coverage;
+    const assessment = (validation.cadastralStatus as any)?.assessment;
+    const coverage = assessment?.coverage;
+    if (assessment?.originalScore != null) this.addTableRow(doc,'Nota original:', String(assessment.originalScore) + ' (recalculada com a regra atual)');
+    if (assessment?.reviewRegistration) this.addTableRow(doc,'Inscrição estadual:', 'Revisar aplicabilidade. Sem desconto automático.');
     if (coverage != null) this.addTableRow(doc, 'Cobertura ponderada:', coverage + '%');
     this.addTableRow(doc, 'Capital Social:', supplier?.shareCapital ? `R$ ${Number(supplier.shareCapital).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}` : 'R$ 0,00');
 
@@ -301,7 +304,7 @@ class ReportService {
     if (riskData) {
       // Score + Level row
       const verifiedChecks = ['ceis','cnep','workSlavery'].every(k => riskData.evidence?.[k]?.verified);
-      const scoreLabel = !verifiedChecks ? 'Compliance parcial' : `Score de Compliance: ${riskData.complianceScore ?? 'N/A'}/100`;
+      const scoreLabel = riskData.legacyScore ? 'Compliance histórico: ' + riskData.complianceScore + '/100' : !verifiedChecks ? 'Compliance parcial' : `Score de Compliance: ${riskData.complianceScore ?? 'N/A'}/100`;
       const riskLevel = !verifiedChecks ? 'Revisar' : riskData.riskLevel || 'N/A';
       if (doc.y > 720) doc.addPage();
       const riskY = doc.y;

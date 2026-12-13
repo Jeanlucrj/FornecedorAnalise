@@ -1,3 +1,4 @@
+import { scoringService } from "./services/scoringService.js";
 import {
   users,
   suppliers,
@@ -19,9 +20,24 @@ import { db } from "./db.js";
 import { eq, desc, and, or, like, gte, lte, count, sql } from "drizzle-orm";
 import { nanoid } from "nanoid";
 
-function reviewStatus(row: Validation): Validation {
-  if (row.status !== 'inconclusive') return row;
-  return { ...row, status: 'attention' };
+function reviewStatus(row: Validation, supplier?: Supplier | null): Validation {
+  const cadastral = row.cadastralStatus as any;
+  // Preserve stored history. Project legacy assessments affected by the former IE rule on read.
+  if (supplier && cadastral?.assessment && !cadastral.assessment.version && cadastral.status &&
+      /inabilitad|suspens|baixad|cassad|irregular|cancelad|nula/i.test(cadastral.sintegra?.situacaoCadastral || '')) {
+    const result = {...row, cadastralStatus: {...cadastral}};
+    result.score = scoringService.calculateRiskScore({...supplier, legalStatus: cadastral.status,
+      legalSituation: cadastral.situation},result);
+    result.cadastralStatus.assessment.originalScore = row.score;
+    const risk = row.riskAnalysis as any;
+    if (risk?.riskFactors?.some((text: string) => text.startsWith('SINTEGRA irregular'))) {
+      result.riskAnalysis = {...risk, legacyScore: true, riskFactors: risk.riskFactors.filter(
+        (text: string) => !text.startsWith('SINTEGRA irregular'))};
+    }
+    result.status = scoringService.classification(result.score,result);
+    return result;
+  }
+  return row.status === 'inconclusive' ? { ...row, status: 'attention' } : row;
 }
 
 export interface IStorage {
@@ -135,17 +151,12 @@ export class DatabaseStorage implements IStorage {
   // Validation operations
   async getValidation(id: string): Promise<Validation | undefined> {
     const [validation] = await db.select().from(validations).where(eq(validations.id, id));
-    return validation && reviewStatus(validation);
+    return validation && reviewStatus(validation, validation.supplierId ? await this.getSupplier(validation.supplierId) : null);
   }
 
   async getValidationsByUser(userId: string, limit = 10, offset = 0): Promise<Validation[]> {
-    return await db
-      .select()
-      .from(validations)
-      .where(eq(validations.userId, userId))
-      .orderBy(desc(validations.createdAt))
-      .limit(limit)
-      .offset(offset).then((rows: Validation[]) => rows.map(reviewStatus));
+    const rows = await this.getValidationsWithSuppliers(userId, {limit, offset});
+    return rows.map(row => row.validation);
   }
 
   async getValidationsWithSuppliers(userId: string, filters: any = {}): Promise<any[]> {
@@ -185,7 +196,7 @@ export class DatabaseStorage implements IStorage {
       .orderBy(desc(validations.createdAt))
       .limit(filters.limit || 50)
       .offset(filters.offset || 0)
-      .then((rows: {validation: Validation; supplier: Supplier | null}[]) => rows.map(row => ({...row,validation:reviewStatus(row.validation)})));
+      .then((rows: {validation: Validation; supplier: Supplier | null}[]) => rows.map(row => ({...row,validation:reviewStatus(row.validation, row.supplier)})));
   }
 
   async createValidation(validation: InsertValidation): Promise<Validation> {
@@ -263,17 +274,23 @@ export class DatabaseStorage implements IStorage {
   }
 
   // Statistics
+  // Recalculate only legacy assessments that were affected by the old registration rule.
+  private async scoresForDashboard(userId: string): Promise<number[]> {
+    const scores: {id:string;score:number}[] = await db.select({id:validations.id,score:validations.score})
+      .from(validations).where(eq(validations.userId,userId));
+    const affected: {validation:Validation;supplier:Supplier|null}[] = await db
+      .select({validation:validations,supplier:suppliers}).from(validations)
+      .leftJoin(suppliers,eq(validations.supplierId,suppliers.id))
+      .where(and(eq(validations.userId,userId),
+        sql`${validations.cadastralStatus}->'assessment' IS NOT NULL
+        AND ${validations.cadastralStatus}->'assessment'->>'version' IS NULL
+        AND ${validations.cadastralStatus}->'sintegra'->>'situacaoCadastral' ~* 'inabilitad|suspens|baixad|cassad|irregular|cancelad|nula'`));
+    const adjusted = new Map(affected.map(r => [r.validation.id,reviewStatus(r.validation,r.supplier).score]));
+    return scores.map(r => adjusted.get(r.id) ?? r.score);
+  }
+
   async getUserStats(userId: string): Promise<any> {
-    const [validatedCount] = await db
-      .select({ count: count() })
-      .from(validations)
-      .where(eq(validations.userId, userId));
-
-    const [avgScore] = await db
-      .select({ avg: sql<number>`avg(${validations.score})` })
-      .from(validations)
-      .where(eq(validations.userId, userId));
-
+    const scores = await this.scoresForDashboard(userId);
     const [alertsCount] = await db
       .select({ count: count() })
       .from(alerts)
@@ -282,18 +299,15 @@ export class DatabaseStorage implements IStorage {
     const [user] = await db.select().from(users).where(eq(users.id, userId));
 
     return {
-      validated: validatedCount.count || 0,
-      averageScore: Math.round(avgScore.avg || 0),
+      validated: scores.length,
+      averageScore: scores.length ? Math.round(scores.reduce((a,b) => a+b,0)/scores.length) : 0,
       alerts: alertsCount.count || 0,
       remaining: (user?.apiLimit || 0) - (user?.apiUsage || 0),
     };
   }
 
   async getScoreDistribution(userId: string): Promise<any> {
-    const validationList = await db
-      .select({ score: validations.score })
-      .from(validations)
-      .where(eq(validations.userId, userId));
+    const validationList = (await this.scoresForDashboard(userId)).map(score => ({score}));
 
     const total = validationList.length;
     if (total === 0) {
@@ -304,11 +318,14 @@ export class DatabaseStorage implements IStorage {
     const medium = validationList.filter((v: { score: number }) => v.score >= 50 && v.score < 80).length;
     const low = validationList.filter((v: { score: number }) => v.score < 50).length;
 
-    return {
-      high: Math.round((high / total) * 100),
-      medium: Math.round((medium / total) * 100),
-      low: Math.round((low / total) * 100),
-    };
+    // Distribute rounding remainders so the three percentages sum to 100.
+    const raw = [high, medium, low].map(n => n * 100 / total);
+    const percentages = raw.map(Math.floor);
+    const remainder = 100 - percentages.reduce((sum, value) => sum + value, 0);
+    const order = [0, 1, 2].sort((a, b) =>
+      (raw[b] - percentages[b]) - (raw[a] - percentages[a]));
+    for (const i of order.slice(0, remainder)) percentages[i]++;
+    return {high: percentages[0], medium: percentages[1], low: percentages[2]};
   }
 
   // API usage tracking

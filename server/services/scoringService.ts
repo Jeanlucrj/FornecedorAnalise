@@ -1,5 +1,5 @@
 import { Supplier } from "../../shared/schema.js";
-import { RiskAnalysisData } from "./riskAnalysisService.js";
+
 
 interface ScoringWeights {
   cadastralStatus: number;
@@ -23,10 +23,10 @@ class ScoringService {
   };
 
   calculateRiskScore(supplier: Supplier, analysis: any): number {
-    const components: Array<{score: number; weight: number}> = [];
+    const components: Array<{label: string; score: number; weight: number}> = [];
     const pending: string[] = [];
     const add = (label: string, verified: boolean, score: number, weight: number) => {
-      if (verified && Number.isFinite(score)) components.push({score, weight});
+      if (verified && Number.isFinite(score)) components.push({label, score, weight});
       else pending.push(label);
     };
     const w = this.weights;
@@ -34,7 +34,7 @@ class ScoringService {
     add('Cadastro', ['ATIVA','BAIXADA','SUSPENSA','INAPTA','NULA'].includes(status),
       this.calculateCadastralScore(supplier, analysis.cadastralStatus), w.cadastralStatus);
     const date = supplier.openingDate && new Date(supplier.openingDate);
-    add('Abertura', !!date && date.getTime() <= Date.now(), this.calculateAgeScore(date), w.companyAge);
+    add('Abertura', !!date && date.getTime() <= Date.now(), this.calculateAgeScore(date, analysis.createdAt), w.companyAge);
     add('Porte', !!supplier.companySize && supplier.companySize !== 'N/A', this.calculateSizeScore(supplier.companySize), w.companySize);
     const quick = analysis.dataSource === 'quick-cadastral-only';
     if (!quick) {
@@ -66,11 +66,18 @@ class ScoringService {
     const weightedSum = components.reduce((sum, item) => sum + item.score * item.weight, 0);
     analysis.cadastralStatus ??= {};
     analysis.cadastralStatus.assessment = {
-      coverage: Math.round(totalWeight * 100), pending, quick,
+      version: 2, coverage: Math.round(totalWeight * 10000) / 100, pending, quick,
+      components: components.map(({label, score, weight}) => ({
+        label, score, weight: Number((weight * 100).toFixed(2)),
+        points: Number((score * weight / totalWeight).toFixed(2)),
+        deduction: Number(((100 - score) * weight / totalWeight).toFixed(2))
+      })),
       incomplete: pending.length > 0 || quick
     };
     let finalScore = totalWeight > 0 ? weightedSum / totalWeight : 0;
 
+    const assessment = analysis.cadastralStatus.assessment;
+    assessment.beforeCaps = Number(finalScore.toFixed(2));
     // Apply universal risk caps in severity order when critical risk flags are present
     const legalStatusUpper = String(supplier.legalStatus || '').toUpperCase().trim();
     const certs = analysis?.certificates;
@@ -95,7 +102,7 @@ class ScoringService {
     const sintegraStatus = String(
       analysis?.cadastralStatus?.sintegra?.situacaoCadastral || ''
     );
-    const sintegraIrregular =
+    const reviewRegistration =
       /inabilitad|suspens|baixad|cassad|irregular|cancelad|nula/i.test(sintegraStatus);
 
     if (isBankrupt) {
@@ -108,13 +115,22 @@ class ScoringService {
       finalScore = Math.min(finalScore, 45);
     } else if (legalStatusUpper === 'SUSPENSA') {
       finalScore = Math.min(finalScore, 55);
-    } else if (hasPgfnDebts || invalidCertCount >= 1 || ibamaIrregular || sintegraIrregular) {
+    } else if (hasPgfnDebts || invalidCertCount >= 1 || ibamaIrregular) {
       finalScore = Math.min(finalScore, 74);
     }
 
-    if (sintegraIrregular) {
-      analysis.cadastralStatus.assessment.reason = 'Inscrição estadual no SINTEGRA: ' + sintegraStatus +
-        '. Limite de 74 pontos para revisão cadastral.';
+    if (reviewRegistration) {
+      assessment.reviewRegistration = true;
+      const activity = [supplier.cnaeCode, supplier.cnaeDescription].filter(Boolean).join(' — ');
+      assessment.reason = 'SINTEGRA: ' + sintegraStatus + '. ' +
+        (activity ? 'CNAE principal: ' + activity + '. ' : '') +
+        'Confirmar se a operação exige inscrição estadual. Sem desconto automático.';
+    }
+    if (finalScore < assessment.beforeCaps) {
+      assessment.cap = {limit: finalScore, reason: isBankrupt ? 'Falência' :
+        ['BAIXADA','INAPTA','NULA','SUSPENSA'].includes(legalStatusUpper) ? 'Situação cadastral: ' + legalStatusUpper :
+        hasCriticalSanction ? 'Sanção' : inRecovery ? 'Recuperação judicial' :
+        [hasPgfnDebts && 'PGFN', invalidCertCount && 'Certidões com pendência', ibamaIrregular && 'IBAMA'].filter(Boolean).join(', ')};
     }
     return Math.round(Math.max(0, Math.min(100, finalScore)));
   }
@@ -123,7 +139,7 @@ class ScoringService {
     const assessment = analysis.cadastralStatus?.assessment;
     if (!Number.isFinite(score) || !assessment?.coverage) return 'attention';
     if (score < 50) return 'rejected';
-    if (score < 80 || assessment.quick) return 'attention';
+    if (score < 80 || assessment.quick || assessment.reviewRegistration) return 'attention';
     // General lawsuits and protest searches are outside the connected sources.
     const requiresReview = assessment.pending.some((key: string) =>
       !['Protestos','Processos judiciais'].includes(key));
@@ -156,10 +172,6 @@ class ScoringService {
       score -= 25;
     }
 
-    const sintegraSituacao = String(cadastralStatus?.sintegra?.situacaoCadastral || '');
-    if (/inabilitad|suspens|baixad|cassad|irregular|cancelad|nula/i.test(sintegraSituacao)) {
-      score -= 15;
-    }
 
     return Math.max(0, score);
   }
@@ -184,10 +196,10 @@ class ScoringService {
     return Math.max(0, score);
   }
 
-  private calculateAgeScore(openingDate: Date | null): number {
+  private calculateAgeScore(openingDate: Date | null, asOf?: Date): number {
     if (!openingDate) return 50; // Neutral if no date
 
-    const now = new Date();
+    const now = asOf ? new Date(asOf) : new Date();
     const ageInYears = (now.getTime() - openingDate.getTime()) / (1000 * 60 * 60 * 24 * 365);
 
     if (ageInYears >= 10) {

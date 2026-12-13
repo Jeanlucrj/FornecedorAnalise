@@ -250,8 +250,8 @@ export default function ValidationDetail() {
                     <p className="text-foreground">{formatDate(supplier?.openingDate)}</p>
                   </div>
                   <div>
-                    <label className="text-sm font-medium text-muted-foreground">Score de Risco</label>
-                    <p className={`font-medium text-lg ${validationData.score >= 80 ? 'text-green-600' :
+                    <label className="text-sm font-medium text-muted-foreground">{validationData.cadastralStatus?.assessment?.incomplete ? "Nota parcial dos itens verificados" : "Score de Risco"}</label>
+                    <p className={`font-medium text-lg ${validationData.status === 'attention' ? 'text-yellow-600' : validationData.score >= 80 ? 'text-green-600' :
                       validationData.score >= 50 ? 'text-yellow-600' : 'text-red-600'
                       }`}>
                       {validationData.score}/100
@@ -260,12 +260,7 @@ export default function ValidationDetail() {
                   <div>
                     <label className="text-sm font-medium text-muted-foreground">Status</label>
                     <div className="mt-1">
-                      <Coverage assessment={validationData.cadastralStatus?.assessment && {
-                ...validationData.cadastralStatus.assessment,
-                reason: validationData.cadastralStatus.assessment.reason ||
-                  (validationData.score === 74 && /baixad|suspens|inabilitad|cassad|cancelad|irregular/i.test(validationData.cadastralStatus.sintegra?.situacaoCadastral ?? '')
-                    ? 'Inscrição estadual no SINTEGRA: ' + validationData.cadastralStatus.sintegra.situacaoCadastral + '. Limite de 74 pontos para revisão cadastral.' : undefined)
-              }} />
+                      <Coverage assessment={validationData.cadastralStatus?.assessment} />
               <StatusBadge status={validationData.status} />
                     </div>
                   </div>
@@ -979,7 +974,7 @@ export default function ValidationDetail() {
           {/* Score Card */}
           <Card data-testid="card-score">
             <CardHeader>
-              <CardTitle>Score de Risco</CardTitle>
+              <CardTitle>{validationData.cadastralStatus?.assessment?.incomplete ? "Nota parcial dos itens verificados" : "Score de Risco"}</CardTitle>
             </CardHeader>
             <CardContent className="text-center space-y-4">
               <div className="text-6xl font-bold text-foreground">
@@ -987,19 +982,14 @@ export default function ValidationDetail() {
               </div>
               <div className="w-full h-3 bg-muted rounded-full overflow-hidden">
                 <div
-                  className={`h-3 rounded-full transition-all ${validationData.score >= 80 ? 'bg-success' :
+                  className={`h-3 rounded-full transition-all ${validationData.status === 'attention' ? 'bg-warning' : validationData.score >= 80 ? 'bg-success' :
                     validationData.score >= 50 ? 'bg-warning' :
                       'bg-destructive'
                     }`}
                   style={{ width: `${validationData.score}%` }}
                 />
               </div>
-              <Coverage assessment={validationData.cadastralStatus?.assessment && {
-                ...validationData.cadastralStatus.assessment,
-                reason: validationData.cadastralStatus.assessment.reason ||
-                  (validationData.score === 74 && /baixad|suspens|inabilitad|cassad|cancelad|irregular/i.test(validationData.cadastralStatus.sintegra?.situacaoCadastral ?? '')
-                    ? 'Inscrição estadual no SINTEGRA: ' + validationData.cadastralStatus.sintegra.situacaoCadastral + '. Limite de 74 pontos para revisão cadastral.' : undefined)
-              }} />
+              <Coverage assessment={validationData.cadastralStatus?.assessment} />
               <StatusBadge status={validationData.status} size="lg" />
             </CardContent>
           </Card>

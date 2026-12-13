@@ -506,9 +506,7 @@ class RiskAnalysisService {
       context.cadastralStatus?.sintegra?.situacaoCadastral || ''
     );
     if (/inabilitad|suspens|baixad|cassad|irregular|cancelad|nula/i.test(sintegraSituacao)) {
-      score -= 15;
-      cap = Math.min(cap, 69);
-      riskFactors.push(`SINTEGRA irregular (${sintegraSituacao})`);
+      riskFactors.push('SINTEGRA: ' + sintegraSituacao + '. Conferir a exigência de inscrição estadual para a operação.');
     }
 
     const finalScore = Math.round(Math.max(0, Math.min(cap, score)));

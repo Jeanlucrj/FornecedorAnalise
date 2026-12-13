@@ -38,7 +38,7 @@ export function ComplianceFindings({data}: {data: any}) {
   const complete = Object.keys(labels).every(key => data?.evidence?.[key]?.verified);
   return <div className="space-y-2">
     <h4 className="font-medium">Verificações governamentais</h4>
-    {complete ? <p>Risco consolidado: {data.riskLevel} ({data.complianceScore}/100)</p>
+    {complete ? <p>{data.legacyScore ? "Compliance histórico, regra anterior" : "Risco consolidado"}: {data.riskLevel} ({data.complianceScore}/100)</p>
       : <p className="text-sm text-muted-foreground">Verificações de compliance pendentes</p>}
     {Object.entries(labels).map(([key,label]) => <Finding key={key} label={label}
       verified={data?.evidence?.[key]?.verified} found={data?.complianceChecks?.[key]}
@@ -51,8 +51,25 @@ export function Coverage({assessment}: {assessment: any}) {
   const labels: Record<string, string> = { ceis: 'CEIS', cnep: 'CNEP', workSlavery: 'Trabalho escravo' };
   return <div className="text-sm space-y-1">
     {assessment.reason && <p className="font-medium text-foreground">{assessment.reason}</p>}
+    {!!assessment.components?.length && <p>{assessment.components.length} itens confirmados de {assessment.components.length + assessment.pending.length} avaliados.</p>}
     <p>Cobertura ponderada de {assessment.coverage}% da análise completa</p>
     {assessment.incomplete && <p>Nota parcial. {assessment.quick ? "Consulta somente cadastral." : "Confira as consultas pendentes."}</p>}
+    {assessment.originalScore != null && <p>Nota original de {assessment.originalScore}. Recálculo com os dados salvos e a regra atual.</p>}
+    {!!assessment.components?.length && <details className="py-2">
+      <summary className="cursor-pointer font-medium">Memória de cálculo</summary>
+      <p className="my-2 text-xs">A nota considera apenas os itens confirmados. A soma dos pesos confirmados define a cobertura.</p>
+      <div className="overflow-x-auto"><table className="w-full text-xs tabular-nums">
+        <thead><tr><th className="text-left">Item</th><th>Peso</th><th>Pontos</th><th>Desconto</th></tr></thead>
+        <tbody>{assessment.components.map((item: any) => <tr className="border-t" key={item.label}>
+          <td className="py-1">{labels[item.label] ?? item.label}</td>
+          <td className="text-center">{item.weight}%</td>
+          <td className="text-center">{item.points}</td>
+          <td className="text-center">{item.deduction}</td>
+        </tr>)}</tbody>
+      </table></div>
+      <p>Nota ponderada antes dos limites: {assessment.beforeCaps}.</p>
+      {assessment.cap && <p>Limite de {assessment.cap.limit} pontos por {assessment.cap.reason}.</p>}
+    </details>}
     {!!assessment.pending?.length && <p>Sem confirmação na consulta original: {assessment.pending.map((key: string) => labels[key] ?? key).join(", ")}.</p>}
   </div>;
 }

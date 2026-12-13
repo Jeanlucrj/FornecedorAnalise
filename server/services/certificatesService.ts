@@ -10,6 +10,8 @@ import {
 } from './infosimplesClient.js';
 
 interface CertificateData {
+  noDocument?: boolean;
+  debtResult?: string;
   processCount?: number;
   status: 'valid' | 'invalid' | 'expired' | 'expiring' | 'unverified';
   expiryDate: Date | null;
@@ -96,6 +98,18 @@ class CertificatesService {
     return extractReceiptUrl(item, siteReceipts);
   }
 
+  async single(key: 'federal'|'state'|'municipal'|'labor'|'fgts', cnpj: string, city?: string|null, state?: string|null) {
+    const id = cnpj.replace(/\D/g,'');
+    const data = {endereco:{municipio:city, uf:state}};
+    switch (key) {
+      case 'federal': return this.getFederalCertificate(id,data);
+      case 'state': return this.getStateCertificate(id,data);
+      case 'municipal': return this.getMunicipalCertificate(id, (await publicApisService.getCnpjData(id).catch(() => null)) ?? data);
+      case 'labor': return this.getLaborCertificate(id,data);
+      case 'fgts': return this.getFgtsCertificate(id);
+    }
+  }
+
   async getCertificates(cnpj: string): Promise<CertificatesResponse> {
     const cleanCnpj = cnpj.replace(/\D/g, '');
     const hasToken = this.getToken();
@@ -179,7 +193,7 @@ class CertificatesService {
   private async getMunicipalCertificate(cnpj: string, data: any) {
     const uf = data?.endereco?.uf?.trim().toUpperCase();
     const city = data?.endereco?.municipio?.trim();
-    return (uf && city && await this.queryMunicipalCertificateSystem(cnpj, city, uf)) || this.getDefaultCertificate('Municipal');
+    return (uf && city && await this.queryMunicipalCertificateSystem(cnpj, city, uf, data?.municipalRegistration)) || this.getDefaultCertificate('Municipal');
   }
 
   private buildInfosimplesStandardResult(
@@ -194,10 +208,10 @@ class CertificatesService {
         item?.validade_data || item?.validade || item?.data_validade
       ) || null;
     const documentNumber =
-      item?.certidao_codigo || item?.codigo_controle || item?.numero_certidao || item?.certidao || undefined;
+      item?.certidao_codigo || item?.numero_autenticacao || item?.numero_controle || item?.codigo_controle || item?.numero_certidao || item?.certidao || undefined;
     const receiptUrl = this.extractReceiptUrl(item, siteReceipts);
 
-    const textCombined = [item?.certidao, item?.tipo_certidao, item?.situacao, item?.mensagem]
+    const textCombined = [item?.certidao, item?.tipo_certidao, item?.comprovante_tipo, item?.descricao, item?.situacao, item?.mensagem]
       .filter(Boolean)
       .join(' ')
       .toLowerCase();
@@ -261,7 +275,17 @@ class CertificatesService {
 
   // API Federal CND Receita/PGFN (Infosimples: receita-federal/pgfn)
   private async queryOfficialCNDAPI(cnpj: string): Promise<CertificateData | null> {
-    const res = await this.callInfosimples('receita-federal/pgfn', { cnpj });
+    let res = await this.callInfosimples('receita-federal/pgfn', { cnpj });
+    let source = 'infosimples-pgfn';
+    if (!res || [609,611,615,619].includes(res.code)) {
+      const copy = await this.callInfosimples('receita-federal/pgfn/2via', {cnpj});
+      if (copy?.code === 612) return {
+        status:'unverified', noDocument:true, expiryDate:null, source:'infosimples-pgfn-2via',
+        issue:copy.errors[0] || 'Nenhuma certidão disponível para segunda via.',
+        checkedAt:new Date().toISOString(), receiptUrl:this.extractReceiptUrl(null,copy.siteReceipts)
+      };
+      if (copy?.code === 200 && copy.data.length) { res = copy; source = 'infosimples-pgfn-2via'; }
+    }
     if (!res) return null;
 
     const checkedAt = new Date().toISOString();
@@ -269,7 +293,7 @@ class CertificatesService {
       return this.buildInfosimplesStandardResult(
         res.data[0],
         res.siteReceipts,
-        'infosimples-pgfn',
+        source,
         'Débitos ou pendências federais na RFB/PGFN'
       );
     }
@@ -407,10 +431,10 @@ class CertificatesService {
 
     if (res.code === 200) {
       const cdaCount = Number(
-        item.cdas_quantidade ?? (Array.isArray(item.cdas_lista) ? item.cdas_lista.length : 0)
+        item.cdas_quantidade ?? (Array.isArray(item.cdas_lista) ? item.cdas_lista.length : NaN)
       );
 
-      if (!Number.isNaN(cdaCount) && cdaCount === 0) {
+      if (!item.cda && cdaCount === 0) {
         return {
           status: 'valid',
           expiryDate: defaultExpiry,
@@ -542,14 +566,14 @@ class CertificatesService {
     if (normalizedUf === 'SP') {
       const pgeFallback = await this.queryPgeSpDividaAtiva(cnpj);
       if (pgeFallback) {
-        return { ...pgeFallback, status: 'unverified', note: 'Consulta de dívida ativa não substitui a certidão estadual.' };
+        return { ...pgeFallback, status: 'unverified', debtResult: pgeFallback.issue || pgeFallback.note, issue: undefined, note: 'A consulta à PGE não substitui a certidão estadual.' };
       }
     }
 
     if (normalizedUf === 'RJ') {
       const pgeRjFallback = await this.queryPgeRjDividaAtiva(cnpj);
       if (pgeRjFallback) {
-        return { ...pgeRjFallback, status: 'unverified', note: 'Dívida ativa não substitui a certidão estadual.' };
+        return { ...pgeRjFallback, status: 'unverified', debtResult: pgeRjFallback.issue || pgeRjFallback.note, issue: undefined, note: 'A consulta à PGE não substitui a certidão estadual.' };
       }
     }
 
@@ -570,7 +594,8 @@ class CertificatesService {
   private async queryMunicipalCertificateSystem(
     cnpj: string,
     municipio: string,
-    uf: string
+    uf: string,
+    municipalRegistration?: string
   ): Promise<CertificateData | null> {
     if (process.env.INFOSIMPLES_ENABLE_MUNICIPAL === 'false') {
       return null;
@@ -580,23 +605,31 @@ class CertificatesService {
     const cityKey = this.normalizeCityKey(municipio, normalizedUf);
     const defaultExpiry = null;
     const checkedAt = new Date().toISOString();
-    const source = 'infosimples-pref-cnd';
+    let source = 'infosimples-pref-cnd';
 
-    if (this.citiesRequiringIm.has(cityKey)) {
+    const registration = String(municipalRegistration || '').replace(/\D/g, '');
+    const email = process.env.INFOSIMPLES_RECEIPT_EMAIL?.trim();
+    if (this.citiesRequiringIm.has(cityKey) && (!registration || !email)) {
       return {
         status: 'unverified',
         expiryDate: defaultExpiry,
-        issue: `Prefeitura de ${municipio.trim()}/${normalizedUf} exige Inscrição Municipal para consulta (não disponível na base pública CNPJ)`,
+        issue: !registration ? 'A prefeitura exige a inscrição municipal. As fontes cadastrais consultadas não retornaram esse número para o CNPJ.' : 'A prefeitura exige e-mail de recebimento. Não há endereço de recebimento configurado.',
         source,
         checkedAt,
       };
     }
 
-    const res = await this.callInfosimples('pref/cnd', {
+    let res = await this.callInfosimples('pref/cnd', {
       cnpj,
       uf: normalizedUf,
       municipio: municipio.trim(),
+      ...(registration ? {inscricao_municipal:registration} : {}),
+      ...(email && this.citiesRequiringIm.has(cityKey) ? {email} : {}),
     });
+    if (cityKey === 'SAO PAULO:SP' && (!res || [609,615,619].includes(res.code))) {
+      const local = await this.callInfosimples('pref/sp/sao-paulo/ctm', {cnpj});
+      if (local?.code === 200 && local.data.length) { res = local; source = 'infosimples-pref-sp-ctm'; }
+    }
     if (!res) return null;
 
     if (res.code === 200 && res.data.length > 0) {
@@ -614,7 +647,7 @@ class CertificatesService {
       return {
         status: 'unverified',
         expiryDate: defaultExpiry,
-        issue: `Prefeitura de ${municipio.trim()}/${normalizedUf} exige Inscrição Municipal para consulta (não disponível na base pública CNPJ)`,
+        issue: !registration ? 'A prefeitura exige a inscrição municipal. As fontes cadastrais consultadas não retornaram esse número para o CNPJ.' : 'A prefeitura exige e-mail de recebimento. Não há endereço de recebimento configurado.',
         source,
         receiptUrl: this.extractReceiptUrl(null, res.siteReceipts),
         checkedAt,

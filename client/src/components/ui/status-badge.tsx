@@ -18,7 +18,7 @@ export function StatusBadge({ status, size = 'md', text, className }: StatusBadg
         return 'ATENÇÃO';
       case 'critical':
         return 'CRÍTICO';
-      case 'inconclusive': return 'INCONCLUSIVA';
+      case 'inconclusive': return 'ATENÇÃO';
       case 'rejected': return 'REPROVADO';
       case 'neutral':
         return 'INFORMATIVO';
@@ -31,6 +31,7 @@ export function StatusBadge({ status, size = 'md', text, className }: StatusBadg
     switch (status) {
       case 'approved':
         return 'bg-success/10 text-success border-success/20';
+      case 'inconclusive':
       case 'attention':
         return 'bg-warning/10 text-warning border-warning/20';
       case 'rejected':

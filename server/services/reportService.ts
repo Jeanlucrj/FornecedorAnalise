@@ -76,7 +76,7 @@ class ReportService {
           const statItems = [
             { label: 'Total', value: total.toString(), color: '#FFFFFF' },
             { label: 'Aprovados', value: approved.toString(), color: '#22c55e' },
-            { label: 'Atenção / Inconclusivas', value: (attention + incomplete).toString(), color: '#f59e0b' },
+            { label: 'Atenção', value: (attention + incomplete).toString(), color: '#f59e0b' },
             { label: 'Reprovados', value: rejected.toString(), color: '#ef4444' },
             { label: 'Score Médio', value: avgScore.toString(), color: '#60a5fa' },
           ];
@@ -265,6 +265,9 @@ class ReportService {
       };
       const formatCert = (c: any) => {
         if (!c) return 'Não Verificada';
+        if (c.previousDocument) return 'Documento anterior, sem reconfirmação. Validade até ' +
+          new Date(c.previousDocument.expiryDate).toLocaleDateString('pt-BR',{timeZone:'UTC'}) + ' - ' + c.previousDocument.documentNumber;
+        if (c.debtResult) return c.debtResult + ' Certidão não emitida.';
         const statusPt = c.status === 'invalid' ? 'Com pendência' : translateStatus(c.status);
         const expiryPart =
           c.status !== 'unverified' && c.expiryDate
@@ -298,8 +301,8 @@ class ReportService {
     if (riskData) {
       // Score + Level row
       const verifiedChecks = ['ceis','cnep','workSlavery'].every(k => riskData.evidence?.[k]?.verified);
-      const scoreLabel = !verifiedChecks ? 'Compliance inconclusivo' : `Score de Compliance: ${riskData.complianceScore ?? 'N/A'}/100`;
-      const riskLevel = !verifiedChecks ? 'Inconclusivo' : riskData.riskLevel || 'N/A';
+      const scoreLabel = !verifiedChecks ? 'Compliance parcial' : `Score de Compliance: ${riskData.complianceScore ?? 'N/A'}/100`;
+      const riskLevel = !verifiedChecks ? 'Revisar' : riskData.riskLevel || 'N/A';
       if (doc.y > 720) doc.addPage();
       const riskY = doc.y;
       doc.rect(65, riskY, 480, 20).fill('#F3F4F6');
@@ -593,7 +596,7 @@ class ReportService {
   private getStatusText(status: string): string {
     const statusMap: { [key: string]: string } = {
       'approved': 'APROVADO',
-      'inconclusive': 'INCONCLUSIVA',
+      'inconclusive': 'ATENÇÃO',
       'rejected': 'REPROVADO',
       'attention': 'ATENÇÃO',
       'critical': 'CRÍTICO',

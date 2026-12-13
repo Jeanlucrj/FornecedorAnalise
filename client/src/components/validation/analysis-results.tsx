@@ -1,3 +1,4 @@
+import { CertificateGrid } from "@/components/validation/certificate-grid";
 import { FinancialFindings, ComplianceFindings, Coverage } from "@/components/validation/evidence";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -373,66 +374,7 @@ export default function AnalysisResults({ result, onNewValidation }: AnalysisRes
               Certidões Negativas
             </h3>
             {analysis?.certificates ? (
-              <div className="space-y-3">
-                {['federal', 'state', 'municipal', 'labor', 'fgts']
-                  .filter((certType) => certType !== 'fgts' || Boolean(analysis.certificates?.fgts))
-                  .map((certType) => {
-                  const cert = analysis.certificates[certType];
-                  const isValid = cert?.status === 'valid';
-                  const isExpiring = cert?.status === 'expiring';
-                  const isUnverified = !cert?.status || cert.status === 'unverified';
-                  const label =
-                    certType === 'federal'
-                      ? 'Federal'
-                      : certType === 'state'
-                        ? 'Estadual'
-                        : certType === 'municipal'
-                          ? 'Municipal'
-                          : certType === 'fgts'
-                            ? 'FGTS / CRF (Caixa)'
-                            : 'Trabalhista';
-
-                  return (
-                    <div key={certType} className="space-y-1">
-                      <div className="flex justify-between items-center gap-2">
-                        <span className="text-sm text-muted-foreground capitalize">{label}</span>
-                        <div className="flex items-center gap-2">
-                          {cert?.receiptUrl && (
-                            <a
-                              href={cert.receiptUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
-                            >
-                              Ver certidão
-                              <ExternalLink className="w-3 h-3" />
-                            </a>
-                          )}
-                          <StatusBadge
-                            status={isValid ? 'approved' : isExpiring ? 'attention' : isUnverified ? 'neutral' : 'critical'}
-                            size="sm"
-                            text={isValid ? 'VÁLIDA' : isExpiring ? 'VENCENDO' : isUnverified ? 'NÃO VERIFICADA' : cert?.status === 'expired' ? 'VENCIDA' : 'COM PENDÊNCIA'}
-                          />
-                        </div>
-                      </div>
-                      {!isUnverified && (cert?.expiryDate || cert?.documentNumber) && (
-                        <p className="text-xs text-muted-foreground">
-                          {cert?.expiryDate ? `Validade: ${formatDate(cert.expiryDate)}` : ''}
-                          {cert?.expiryDate && cert?.documentNumber ? ' • ' : ''}
-                          {cert?.documentNumber ? `Cód: ${cert.documentNumber}` : ''}
-                        </p>
-                      )}
-                      {cert?.processCount != null && <p className="text-sm">{cert.processCount} processo(s) na CNDT</p>}
-                            {cert?.note && (
-                        <p className="text-xs text-muted-foreground">{cert.note}</p>
-                      )}
-                      {!isValid && cert?.issue && (
-                        <p className="text-xs text-muted-foreground line-clamp-2">{cert.issue}</p>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
+              <CertificateGrid key={validation.id} validation={validation} />
             ) : (
               <div className="space-y-2">
                 <p className="text-sm text-muted-foreground">

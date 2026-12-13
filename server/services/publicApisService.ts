@@ -16,6 +16,7 @@ export interface PublicCnpjData {
   };
   telefones: string[];
   emails: string[];
+  municipalRegistration?: string;
   cnae: {
     principal: {
       codigo: string;
@@ -158,6 +159,7 @@ class PublicApisService {
       },
       telefones: data.ddd_telefone_1 ? [`(${data.ddd_telefone_1}) ${data.telefone_1}`] : [],
       emails: data.correio_eletronico ? [data.correio_eletronico] : [],
+      municipalRegistration: data.inscricao_municipal || data.municipalRegistration || undefined,
       cnae: {
         principal: {
           codigo: data.cnae_fiscal || '',
@@ -221,6 +223,7 @@ class PublicApisService {
         .map((t: any) => String(t || '').trim())
         .filter(Boolean),
       emails: data.email ? [String(data.email).trim()] : [],
+      municipalRegistration: data.inscricao_municipal || data.municipalRegistration || undefined,
       cnae: {
         principal: {
           codigo: data.cnae_fiscal?.toString() || '',
@@ -285,6 +288,7 @@ class PublicApisService {
       },
       telefones: data.phones || [],
       emails: data.emails || [],
+      municipalRegistration: data.inscricao_municipal || data.municipalRegistration || undefined,
       cnae: {
         principal: {
           codigo: data.mainActivity?.id || '',
@@ -348,6 +352,7 @@ class PublicApisService {
       },
       telefones: data.telefone ? [data.telefone] : [],
       emails: data.email ? [data.email] : [],
+      municipalRegistration: data.inscricao_municipal || data.municipalRegistration || undefined,
       cnae: {
         principal: {
           codigo: data.atividade_principal?.[0]?.code || '',

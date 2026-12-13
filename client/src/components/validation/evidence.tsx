@@ -39,7 +39,7 @@ export function ComplianceFindings({data}: {data: any}) {
   return <div className="space-y-2">
     <h4 className="font-medium">Verificações governamentais</h4>
     {complete ? <p>Risco consolidado: {data.riskLevel} ({data.complianceScore}/100)</p>
-      : <p className="text-sm text-muted-foreground">Compliance inconclusivo</p>}
+      : <p className="text-sm text-muted-foreground">Verificações de compliance pendentes</p>}
     {Object.entries(labels).map(([key,label]) => <Finding key={key} label={label}
       verified={data?.evidence?.[key]?.verified} found={data?.complianceChecks?.[key]}
       receipt={data?.complianceReceipts?.[key]} detail={data?.evidence?.[key]?.source} />)}
@@ -50,8 +50,9 @@ export function Coverage({assessment}: {assessment: any}) {
   if (!assessment) return <p className="text-sm">Cobertura não registrada nesta consulta.</p>;
   const labels: Record<string, string> = { ceis: 'CEIS', cnep: 'CNEP', workSlavery: 'Trabalho escravo' };
   return <div className="text-sm space-y-1">
+    {assessment.reason && <p className="font-medium text-foreground">{assessment.reason}</p>}
     <p>Cobertura ponderada de {assessment.coverage}% da análise completa</p>
-    {assessment.incomplete && <p>Nota parcial. {assessment.quick ? "Consulta somente cadastral." : "Análise inconclusiva."}</p>}
-    {!!assessment.pending?.length && <p>Sem confirmação: {assessment.pending.map((key: string) => labels[key] ?? key).join(", ")}.</p>}
+    {assessment.incomplete && <p>Nota parcial. {assessment.quick ? "Consulta somente cadastral." : "Confira as consultas pendentes."}</p>}
+    {!!assessment.pending?.length && <p>Sem confirmação na consulta original: {assessment.pending.map((key: string) => labels[key] ?? key).join(", ")}.</p>}
   </div>;
 }

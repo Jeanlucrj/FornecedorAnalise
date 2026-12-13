@@ -1,3 +1,6 @@
+import { attachPriorDocuments } from "./services/certificateHistory.js";
+import { certificatesService } from "./services/certificatesService.js";
+import { withBilling } from "./services/infosimplesClient.js";
 import type { Express } from "express";
 import { createServer, type Server } from "http";
 import crypto from "node:crypto";
@@ -206,6 +209,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Get partners for response
       const partners = await storage.getPartnersBySupplier(supplier.id);
 
+      await attachPriorDocuments(validation).catch(() => console.warn("Histórico de certidões indisponível"));
       dispatchValidationEvents(userId, validation, supplier, partners).catch((err) =>
         console.error("Integration dispatch error:", err)
       );
@@ -320,6 +324,31 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  const activeCertificates = new Set<string>();
+  app.post("/api/validations/:id/certificates/:key", isAuthenticated, async (req: any, res) => {
+    const userId = req.session.userId;
+    const key = z.enum(["federal","state","municipal","labor","fgts"]).safeParse(req.params.key);
+    if (!key.success) return res.status(400).json({message:"Certidão inválida"});
+    if (activeCertificates.has(userId)) return res.status(409).json({message:"Consulta em andamento"});
+    activeCertificates.add(userId);
+    try {
+      const validation = await storage.getValidation(req.params.id);
+      if (!validation || validation.userId !== userId || !validation.supplierId || !validation.certificates)
+        return res.status(404).json({message:"Análise não encontrada"});
+      const user = await storage.getUser(userId);
+      if (!user || (user.apiUsage ?? 0) >= (user.apiLimit ?? 0))
+        return res.status(403).json({message:"Limite de consultas excedido"});
+      const supplier = await storage.getSupplier(validation.supplierId);
+      if (!supplier) return res.status(404).json({message:"Fornecedor não encontrado"});
+      const {result,usage} = await withBilling(() => certificatesService.single(
+        key.data,supplier.cnpj,supplier.city,supplier.state));
+      if (usage.requests.length) await storage.incrementApiUsage(userId);
+      res.json({certificate: {...result, checkedAt: new Date().toISOString()}, cost: usage.cents/100});
+    } catch {
+      res.status(502).json({message:"O órgão não respondeu. O resultado original foi mantido."});
+    } finally { activeCertificates.delete(userId); }
+  });
+
   // Get specific validation
   app.get("/api/validations/:id", isAuthenticated, async (req: any, res) => {
     try {
@@ -332,6 +361,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const supplier = await storage.getSupplier(validation.supplierId!);
+      await attachPriorDocuments(validation).catch(() => console.warn("Histórico de certidões indisponível"));
       const partners = await storage.getPartnersBySupplier(validation.supplierId!);
 
       res.json({
@@ -358,6 +388,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const supplier = await storage.getSupplier(validation.supplierId!) || null;
+      await attachPriorDocuments(validation).catch(() => console.warn("Histórico de certidões indisponível"));
       const partners = await storage.getPartnersBySupplier(validation.supplierId!);
 
       // Generate PDF

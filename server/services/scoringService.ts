@@ -112,16 +112,22 @@ class ScoringService {
       finalScore = Math.min(finalScore, 74);
     }
 
+    if (sintegraIrregular) {
+      analysis.cadastralStatus.assessment.reason = 'Inscrição estadual no SINTEGRA: ' + sintegraStatus +
+        '. Limite de 74 pontos para revisão cadastral.';
+    }
     return Math.round(Math.max(0, Math.min(100, finalScore)));
   }
 
   classification(score: number, analysis: any) {
-    const flags = analysis.riskAnalysis?.complianceChecks;
-    if (score < 50 && (analysis.financialHealth?.isBankrupt || analysis.financialHealth?.judicialRecovery ||
-      flags?.ceis || flags?.cnep || flags?.workSlavery ||
-      ['INAPTA','BAIXADA','NULA'].includes(analysis.cadastralStatus?.status))) return 'rejected';
-    if (analysis.cadastralStatus?.assessment?.incomplete) return 'inconclusive';
-    return score >= 80 ? 'approved' : score >= 50 ? 'attention' : 'rejected';
+    const assessment = analysis.cadastralStatus?.assessment;
+    if (!Number.isFinite(score) || !assessment?.coverage) return 'attention';
+    if (score < 50) return 'rejected';
+    if (score < 80 || assessment.quick) return 'attention';
+    // General lawsuits and protest searches are outside the connected sources.
+    const requiresReview = assessment.pending.some((key: string) =>
+      !['Protestos','Processos judiciais'].includes(key));
+    return requiresReview ? 'attention' : 'approved';
   }
 
   private calculateCadastralScore(supplier: Supplier, cadastralStatus: any): number {

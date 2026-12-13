@@ -1,3 +1,4 @@
+import { CertificateGrid } from "@/components/validation/certificate-grid";
 import { FinancialFindings, ComplianceFindings, Coverage } from "@/components/validation/evidence";
 import { useEffect } from "react";
 import { useParams, useLocation } from "wouter";
@@ -259,7 +260,12 @@ export default function ValidationDetail() {
                   <div>
                     <label className="text-sm font-medium text-muted-foreground">Status</label>
                     <div className="mt-1">
-                      <Coverage assessment={validationData.cadastralStatus?.assessment} />
+                      <Coverage assessment={validationData.cadastralStatus?.assessment && {
+                ...validationData.cadastralStatus.assessment,
+                reason: validationData.cadastralStatus.assessment.reason ||
+                  (validationData.score === 74 && /baixad|suspens|inabilitad|cassad|cancelad|irregular/i.test(validationData.cadastralStatus.sintegra?.situacaoCadastral ?? '')
+                    ? 'Inscrição estadual no SINTEGRA: ' + validationData.cadastralStatus.sintegra.situacaoCadastral + '. Limite de 74 pontos para revisão cadastral.' : undefined)
+              }} />
               <StatusBadge status={validationData.status} />
                     </div>
                   </div>
@@ -640,82 +646,7 @@ export default function ValidationDetail() {
                     </CardTitle>
                   </CardHeader>
                   <CardContent className="space-y-4">
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      {[
-                        { key: 'federal', label: 'Federal' },
-                        { key: 'state', label: 'Estadual' },
-                        { key: 'municipal', label: 'Municipal' },
-                        { key: 'labor', label: 'Trabalhista' },
-                        ...(validationData.certificates?.fgts
-                          ? [{ key: 'fgts', label: 'FGTS / CRF (Caixa)' }]
-                          : []),
-                      ].map(({ key, label }) => {
-                        const cert = validationData.certificates?.[key];
-                        const status = cert?.status;
-                        const isValid = status === 'valid';
-                        const isUnverified = !status || status === 'unverified';
-                        const isExpiring = status === 'expiring';
-
-                        return (
-                          <div key={key} className="p-3 rounded-lg border border-border/60 bg-muted/20 space-y-1.5">
-                            <div className="flex items-center justify-between gap-2">
-                              <label className="text-sm font-medium text-muted-foreground">{label}</label>
-                              <div className="flex items-center space-x-2">
-                                {isValid ? (
-                                  <CheckCircle className="w-4 h-4 text-green-600" />
-                                ) : isUnverified || isExpiring ? (
-                                  <AlertTriangle className="w-4 h-4 text-amber-500" />
-                                ) : (
-                                  <XCircle className="w-4 h-4 text-red-600" />
-                                )}
-                                <span
-                                  className={`font-medium text-sm ${
-                                    isValid
-                                      ? 'text-green-600'
-                                      : isUnverified || isExpiring
-                                        ? 'text-amber-600'
-                                        : 'text-red-600'
-                                  }`}
-                                >
-                                  {isValid
-                                    ? 'VÁLIDA'
-                                    : isUnverified
-                                      ? 'NÃO VERIFICADA'
-                                      : isExpiring
-                                        ? 'VENCENDO'
-                                        : cert?.status === 'expired' ? 'VENCIDA' : 'COM PENDÊNCIA'}
-                                </span>
-                              </div>
-                            </div>
-                            {!isUnverified && (cert?.expiryDate || cert?.documentNumber) && (
-                              <p className="text-xs text-muted-foreground">
-                                {cert?.expiryDate ? `Validade: ${formatDate(cert.expiryDate)}` : ''}
-                                {cert?.expiryDate && cert?.documentNumber ? ' • ' : ''}
-                                {cert?.documentNumber ? `Cód: ${cert.documentNumber}` : ''}
-                              </p>
-                            )}
-                            {cert?.processCount != null && <p className="text-sm">{cert.processCount} processo(s) na CNDT</p>}
-                            {cert?.note && (
-                              <p className="text-xs text-muted-foreground">{cert.note}</p>
-                            )}
-                            {!isValid && cert?.issue && (
-                              <p className="text-xs text-muted-foreground line-clamp-2">{cert.issue}</p>
-                            )}
-                            {cert?.receiptUrl && (
-                              <a
-                                href={cert.receiptUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
-                              >
-                                Ver comprovante
-                                <ExternalLink className="w-3 h-3" />
-                              </a>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
+                    <CertificateGrid key={validationData.id} validation={validationData} />
                   </CardContent>
                 </Card>
               )}
@@ -1027,7 +958,7 @@ export default function ValidationDetail() {
                         <div>
                           <label className="text-sm font-medium text-muted-foreground">Tipo de Análise</label>
                           <p className="text-foreground">
-                            {isQuickAnalysisType ? 'Rápida (Cadastral)' : 'Completa (Todas as Fontes)'}
+                            {isQuickAnalysisType ? 'Rápida (Cadastral)' : 'Completa'}
                           </p>
                         </div>
                         <div>
@@ -1063,7 +994,12 @@ export default function ValidationDetail() {
                   style={{ width: `${validationData.score}%` }}
                 />
               </div>
-              <Coverage assessment={validationData.cadastralStatus?.assessment} />
+              <Coverage assessment={validationData.cadastralStatus?.assessment && {
+                ...validationData.cadastralStatus.assessment,
+                reason: validationData.cadastralStatus.assessment.reason ||
+                  (validationData.score === 74 && /baixad|suspens|inabilitad|cassad|cancelad|irregular/i.test(validationData.cadastralStatus.sintegra?.situacaoCadastral ?? '')
+                    ? 'Inscrição estadual no SINTEGRA: ' + validationData.cadastralStatus.sintegra.situacaoCadastral + '. Limite de 74 pontos para revisão cadastral.' : undefined)
+              }} />
               <StatusBadge status={validationData.status} size="lg" />
             </CardContent>
           </Card>

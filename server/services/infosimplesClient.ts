@@ -89,7 +89,8 @@ async function executeInfosimplesRequest(
       billable,
     };
 
-    const shouldRetry = !billable && TRANSIENT_INFOSIMPLES_CODES.has(code);
+    const paused = /pausad[ao]/i.test([codeMessage, ...errors].join(" "));
+    const shouldRetry = !billable && !paused && TRANSIENT_INFOSIMPLES_CODES.has(code);
     return { result: parsed, shouldRetry };
   } catch (error: any) {
     const axiosCode = String(error?.code || '');

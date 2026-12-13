@@ -29,7 +29,7 @@ export interface ErpSecrets {
 }
 
 export function deriveDecision(score: number, _status?: string): ErpDecision {
-  if (_status === "inconclusive") return "review";
+  if (_status === "inconclusive" || _status === "attention") return "review";
   if (score >= 80) return "approve";
   if (score >= 50) return "review";
   return "block";

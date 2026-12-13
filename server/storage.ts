@@ -19,6 +19,11 @@ import { db } from "./db.js";
 import { eq, desc, and, or, like, gte, lte, count, sql } from "drizzle-orm";
 import { nanoid } from "nanoid";
 
+function reviewStatus(row: Validation): Validation {
+  if (row.status !== 'inconclusive') return row;
+  return { ...row, status: 'attention' };
+}
+
 export interface IStorage {
   // User operations (required for Replit Auth)
   getUser(id: string): Promise<User | undefined>;
@@ -130,7 +135,7 @@ export class DatabaseStorage implements IStorage {
   // Validation operations
   async getValidation(id: string): Promise<Validation | undefined> {
     const [validation] = await db.select().from(validations).where(eq(validations.id, id));
-    return validation;
+    return validation && reviewStatus(validation);
   }
 
   async getValidationsByUser(userId: string, limit = 10, offset = 0): Promise<Validation[]> {
@@ -140,7 +145,7 @@ export class DatabaseStorage implements IStorage {
       .where(eq(validations.userId, userId))
       .orderBy(desc(validations.createdAt))
       .limit(limit)
-      .offset(offset);
+      .offset(offset).then((rows: Validation[]) => rows.map(reviewStatus));
   }
 
   async getValidationsWithSuppliers(userId: string, filters: any = {}): Promise<any[]> {
@@ -156,7 +161,9 @@ export class DatabaseStorage implements IStorage {
     }
 
     if (filters.status) {
-      conditions.push(eq(validations.status, filters.status));
+      conditions.push(filters.status === 'attention'
+        ? or(eq(validations.status,'attention'), eq(validations.status,'inconclusive'))!
+        : eq(validations.status, filters.status));
     }
 
     if (filters.dateFrom) {
@@ -177,7 +184,8 @@ export class DatabaseStorage implements IStorage {
       .where(and(...conditions))
       .orderBy(desc(validations.createdAt))
       .limit(filters.limit || 50)
-      .offset(filters.offset || 0);
+      .offset(filters.offset || 0)
+      .then((rows: {validation: Validation; supplier: Supplier | null}[]) => rows.map(row => ({...row,validation:reviewStatus(row.validation)})));
   }
 
   async createValidation(validation: InsertValidation): Promise<Validation> {

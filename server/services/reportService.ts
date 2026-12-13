@@ -1,3 +1,4 @@
+import { explainScore } from "../../shared/explainScore.js";
 import { Validation, Supplier, Partner } from "../../shared/schema.js";
 import PDFDocument from 'pdfkit';
 
@@ -21,7 +22,7 @@ class ReportService {
         try {
           this.buildPDFContent(doc, data);
         } catch (contentError) {
-          console.error('Error building PDF content:', contentError);
+          reject(contentError);
         }
 
         doc.end();
@@ -102,7 +103,7 @@ class ReportService {
           }
 
         } catch (contentError) {
-          console.error('Error building consolidated PDF content:', contentError);
+          reject(contentError);
         }
 
         doc.end();
@@ -116,7 +117,8 @@ class ReportService {
   private buildPDFContent(doc: typeof PDFDocument, data: ReportData): void {
     const { validation, supplier, partners } = data;
     const createdDate = validation.createdAt ? new Date(validation.createdAt).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
-    const scoreColor = this.getScoreColorHex(validation.score);
+    const explanation = explainScore(validation);
+    const scoreColor = validation.status === 'attention' ? '#92400E' : this.getScoreColorHex(validation.score);
 
     // --- Header ---
     doc.rect(0, 0, 612, 70).fill('#111827');
@@ -132,7 +134,7 @@ class ReportService {
 
     // Left side: Score
     doc.fillColor(scoreColor).fontSize(48).font('Helvetica-Bold').text(validation.score.toString(), 90, startY + 25);
-    doc.fontSize(12).fillColor('#6B7280').font('Helvetica').text('Score Total', 90, startY + 80);
+    doc.fontSize(12).fillColor('#6B7280').font('Helvetica').text(explanation?.partial ? 'Nota parcial' : 'Nota geral', 65, startY + 80, {width: 105, align:'center'});
 
     // Divider
     doc.moveTo(180, startY + 20).lineTo(180, startY + 100).stroke('#E5E7EB');
@@ -141,7 +143,20 @@ class ReportService {
     doc.fillColor('#111827').fontSize(18).font('Helvetica-Bold').text(supplier?.companyName || 'N/A', 200, startY + 30, { width: 340 });
     doc.fontSize(12).fillColor(scoreColor).text(`${this.getStatusText(validation.status)}`, 200, startY + 75);
 
-    doc.moveDown(7);
+    doc.y = startY + 134;
+    if (explanation) {
+      const top = doc.y;
+      const body = explanation.lines.join(' ');
+      doc.font('Helvetica').fontSize(10);
+      const opts = {width: 482, lineGap: 2};
+      const height = doc.heightOfString(body, opts) + 42;
+      const review = validation.status === 'attention';
+      doc.roundedRect(50, top, 512, height, 5).fill(review ? '#FFFBEB' : '#EFF6FF');
+      doc.font('Helvetica-Bold').fontSize(11).fillColor(review ? '#92400E' : '#1E40AF')
+        .text(explanation.title, 65, top + 10, {width:482});
+      doc.font('Helvetica').fontSize(10).fillColor('#1F2937').text(body, 65, top + 29, opts);
+      doc.y = top + height + 16;
+    }
 
     // --- Main Data Sections ---
 
@@ -156,10 +171,8 @@ class ReportService {
     this.addTableRow(doc, 'Porte:', supplier?.companySize || 'N/A');
     this.addTableRow(doc, 'CNAE Principal:', `${supplier?.cnaeCode || ''} - ${supplier?.cnaeDescription || ''}`);
     const assessment = (validation.cadastralStatus as any)?.assessment;
-    const coverage = assessment?.coverage;
     if (assessment?.originalScore != null) this.addTableRow(doc,'Nota original:', String(assessment.originalScore) + ' (recalculada com a regra atual)');
-    if (assessment?.reviewRegistration) this.addTableRow(doc,'Inscrição estadual:', 'Revisar aplicabilidade. Sem desconto automático.');
-    if (coverage != null) this.addTableRow(doc, 'Cobertura ponderada:', coverage + '%');
+
     this.addTableRow(doc, 'Capital Social:', supplier?.shareCapital ? `R$ ${Number(supplier.shareCapital).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}` : 'R$ 0,00');
 
     const cadStatus = (validation.cadastralStatus as any) || null;

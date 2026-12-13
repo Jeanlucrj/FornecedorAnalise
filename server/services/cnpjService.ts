@@ -1,9 +1,10 @@
+import { withBilling } from './infosimplesClient.js';
 import axios from 'axios';
 import { publicApisService, type PublicCnpjData } from './publicApisService.js';
 import { judicialRecoveryService } from './judicialRecoveryService.js';
 import { certificatesService } from './certificatesService.js';
-import { publicDataEnrichmentService } from './publicDataEnrichmentService.js';
 import { riskAnalysisService, RiskAnalysisData } from './riskAnalysisService.js';
+import { supplierEnrichmentService } from './supplierEnrichmentService.js';
 
 interface SupplierData {
   companyName: string;
@@ -13,7 +14,7 @@ interface SupplierData {
   companySize: string;
   cnaeCode: string;
   cnaeDescription: string;
-  openingDate: Date;
+  openingDate: Date | null;
   shareCapital: number;
   address: string;
   city: string;
@@ -26,7 +27,7 @@ interface SupplierData {
     name: string;
     cpfCnpj: string;
     qualification: string;
-    sharePercentage: number;
+    sharePercentage: number | null;
     entryDate?: Date;
   }>;
 }
@@ -124,12 +125,23 @@ class CNPJService {
     }
   }
 
+  private normalizeLegalStatus(situacao: string): string {
+    const upper = String(situacao || '').toUpperCase().trim();
+    if (!upper) return 'DESCONHECIDA';
+    if (upper.includes('BAIXAD')) return 'BAIXADA';
+    if (upper.includes('INAPT')) return 'INAPTA';
+    if (upper.includes('SUSPENS')) return 'SUSPENSA';
+    if (upper.includes('NULA')) return 'NULA';
+    if (upper === 'ATIVA' || upper === 'REGULAR') return 'ATIVA';
+    return upper;
+  }
+
   // Método para transformar dados da API pública para SupplierData
   private transformPublicDataToSupplierData(publicData: PublicCnpjData): SupplierData {
     return {
       companyName: publicData.razaoSocial,
       tradeName: publicData.nomeFantasia || undefined,
-      legalStatus: publicData.isJudicialRecovery ? 'EM RECUPERAÇÃO JUDICIAL' : 'ATIVA',
+      legalStatus: this.normalizeLegalStatus(publicData.situacao),
       legalSituation: publicData.situacao,
       companySize: this.mapCompanySize(publicData.porte),
       cnaeCode: publicData.cnae.principal.codigo,
@@ -147,60 +159,108 @@ class CNPJService {
         name: socio.nome,
         cpfCnpj: '',
         qualification: socio.qualificacao,
-        sharePercentage: 0,
+        sharePercentage: null,
       })),
     };
   }
 
-  async getComprehensiveAnalysis(cnpj: string): Promise<ComprehensiveAnalysis> {
+  async getComprehensiveAnalysis(cnpj: string, existing?: SupplierData): Promise<ComprehensiveAnalysis> {
     const startTime = Date.now();
 
     try {
       // Get supplier data first for risk analysis
-      const supplierData = await this.getSupplierData(cnpj);
+      const supplierData = existing ?? await this.getSupplierData(cnpj);
 
-      // Fetch data from multiple sources in parallel including public APIs enrichment
-      const [
+      // Fetch data from multiple sources in parallel including public APIs + Infosimples enrichment
+      const {result: [
         cadastralData,
         financialData,
         certificatesData,
         legalData,
-        enrichmentData,
-        riskAnalysisData
-      ] = await Promise.allSettled([
-        this.getCadastralStatus(cnpj),
+        riskAnalysisData,
+        supplierEnrichmentData
+      ], usage} = await withBilling(() => Promise.allSettled([
+        this.getCadastralStatus(cnpj, supplierData),
         this.getFinancialHealth(cnpj),
         this.getCertificates(cnpj),
         this.getLegalIssues(cnpj),
-        publicDataEnrichmentService.enrichCompanyData(cnpj),
         riskAnalysisService.analyzeComplianceRisk(cnpj, supplierData),
-      ]);
+        supplierEnrichmentService.enrichSupplier(cnpj, supplierData),
+      ]));
 
       const processingTime = Date.now() - startTime;
 
-      // Extract enrichment data for analysis
-      const enrichedData = enrichmentData.status === 'fulfilled' ? enrichmentData.value : null;
-      let enrichedRiskAnalysis = null;
+      const supplierEnrichment =
+        supplierEnrichmentData.status === 'fulfilled' ? supplierEnrichmentData.value : null;
 
-      if (enrichedData) {
-        try {
-          enrichedRiskAnalysis = publicDataEnrichmentService.analyzeEnrichedRisk(enrichedData);
-        } catch (error) {
-          console.error('❌ Error analyzing enriched risk:', error);
-          enrichedRiskAnalysis = null;
+      const baseCadastral = cadastralData.status === 'fulfilled' ? cadastralData.value : null;
+      const mergedCadastral = {
+        ...(baseCadastral || {}),
+        sourceRequests: usage.requests,
+        brasilApi: supplierEnrichment?.brasilApi || null,
+        sintegra: supplierEnrichment?.sintegra || null,
+        simplesNacional: supplierEnrichment?.simplesNacional || null,
+      };
+
+      const baseFinancial = financialData.status === 'fulfilled' ? financialData.value : null;
+      const mergedFinancial = {
+        ...(baseFinancial || {}),
+        pgfnDebtors: supplierEnrichment?.pgfnDebtors || null,
+      };
+
+      const certificatesValue =
+        certificatesData.status === 'fulfilled' ? certificatesData.value : null;
+
+      const legalIssues = legalData.status === 'fulfilled' ? legalData.value : null;
+      const labor = certificatesValue?.labor;
+      if (legalIssues && labor?.processCount != null) {
+        legalIssues.labor = {
+          count: labor.processCount, source: labor.source, receiptUrl: labor.receiptUrl,
+          checkedAt: labor.checkedAt
+        };
+      }
+
+      let mergedRiskAnalysis: RiskAnalysisData | undefined =
+        riskAnalysisData.status === 'fulfilled' ? riskAnalysisData.value : undefined;
+
+      if (mergedRiskAnalysis) {
+        if (supplierEnrichment?.ibama) {
+          mergedRiskAnalysis = {
+            ...mergedRiskAnalysis,
+            esg: {
+              ...(mergedRiskAnalysis.esg || {}),
+              ibama: supplierEnrichment.ibama,
+            },
+            complianceReceipts: {
+              ...(mergedRiskAnalysis.complianceReceipts || {}),
+              ...(supplierEnrichment.ibama.receiptUrl
+                ? { ibama: supplierEnrichment.ibama.receiptUrl }
+                : {}),
+            },
+          };
         }
+
+        mergedRiskAnalysis = riskAnalysisService.consolidateRiskAnalysis(
+          mergedRiskAnalysis,
+          {
+            supplierData,
+            cadastralStatus: mergedCadastral,
+            financialHealth: mergedFinancial,
+            certificates: certificatesValue,
+          }
+        );
       }
 
       return {
-        cadastralStatus: cadastralData.status === 'fulfilled' ? cadastralData.value : null,
-        financialHealth: financialData.status === 'fulfilled' ? financialData.value : null,
-        certificates: certificatesData.status === 'fulfilled' ? certificatesData.value : null,
-        legalIssues: legalData.status === 'fulfilled' ? legalData.value : null,
-        riskAnalysis: riskAnalysisData.status === 'fulfilled' ? riskAnalysisData.value : undefined,
-        enrichmentData: enrichedData,
-        enrichedRiskAnalysis,
+        cadastralStatus: mergedCadastral,
+        financialHealth: mergedFinancial,
+        certificates: certificatesValue,
+        legalIssues,
+        riskAnalysis: mergedRiskAnalysis,
+        enrichmentData: null,
+        enrichedRiskAnalysis: null,
         dataSource: 'multi-source-api-with-public-enrichment',
-        apiCost: 0.05,
+        apiCost: usage.cents / 100,
         processingTime,
       };
 
@@ -215,11 +275,12 @@ class CNPJService {
    * Skips financial health, certificates, legal issues, and compliance checks.
    * ~3-5x faster than full analysis.
    */
-  async getQuickAnalysis(cnpj: string): Promise<ComprehensiveAnalysis> {
+  async getQuickAnalysis(cnpj: string, existing?: SupplierData): Promise<ComprehensiveAnalysis> {
     const startTime = Date.now();
 
     // Only fetch cadastral data — skip all heavy sources
-    const cadastralStatus = await this.getCadastralStatus(cnpj);
+    const supplierData = existing ?? await this.getSupplierData(cnpj);
+    const cadastralStatus = await this.getCadastralStatus(cnpj, supplierData);
 
     const processingTime = Date.now() - startTime;
 
@@ -232,17 +293,16 @@ class CNPJService {
       enrichmentData: null,
       enrichedRiskAnalysis: null,
       dataSource: 'quick-cadastral-only',
-      apiCost: 0.01,
+      apiCost: 0,
       processingTime,
     };
   }
 
 
-  private async getCadastralStatus(_cnpj: string): Promise<any> {
-    // Status cadastral é obtido via APIs públicas no getSupplierData
+  private async getCadastralStatus(_cnpj: string, supplierData?: SupplierData): Promise<any> {
     return {
-      status: 'ATIVA',
-      situation: 'REGULAR',
+      status: supplierData?.legalStatus || 'DESCONHECIDA',
+      situation: supplierData?.legalSituation || 'NÃO INFORMADA',
       lastUpdate: new Date(),
       source: 'public-apis',
     };
@@ -250,24 +310,35 @@ class CNPJService {
 
   private async getFinancialHealth(cnpj: string): Promise<any> {
     try {
-      // Sempre usar checkJudicialRecovery que integra APIs públicas + fallback
       console.log('🏦 Getting financial health data...');
       const response = await this.checkJudicialRecovery(cnpj);
 
       return {
         protests: response.protests || [],
+        protestsVerified: Boolean(response.protestsVerified),
         bankruptcies: response.bankruptcies || [],
-        judicialRecovery: response.judicialRecovery || false,
-        serasaScore: response.serasaScore || 850,
+        isBankrupt: Boolean(response.isBankrupt),
+        bankruptciesVerified: Boolean(response.bankruptciesVerified),
+        judicialRecovery: Boolean(response.judicialRecovery),
+        judicialRecoveryVerified: Boolean(response.judicialRecoveryVerified),
+        judicialRecoveryState: response.judicialRecoveryState,
+        judicialRecoveryDetails: response.judicialRecoveryDetails,
+        judicialRecoverySource: response.judicialRecoverySource,
+        judicialRecoveryReceiptUrl: response.judicialRecoveryReceiptUrl,
+        serasaScore: response.serasaScore ?? null,
         source: response.source || 'financial-analysis',
       };
     } catch (error) {
       console.error('Error in getFinancialHealth:', error);
       return {
         protests: [],
+        protestsVerified: false,
         bankruptcies: [],
+        isBankrupt: false,
+        bankruptciesVerified: false,
         judicialRecovery: false,
-        serasaScore: 850,
+        judicialRecoveryVerified: false,
+        serasaScore: null,
         source: 'financial-api-fallback',
       };
     }
@@ -283,177 +354,100 @@ class CNPJService {
     } catch (error) {
       console.error('Error getting certificates:', error);
 
-      // Fallback apenas se o serviço falhar completamente
-      return {
-        federal: { status: 'valid', expiryDate: new Date(Date.now() + 180 * 24 * 60 * 60 * 1000) },
-        state: { status: 'valid', expiryDate: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000) },
-        municipal: { status: 'valid', expiryDate: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000) },
-        labor: { status: 'valid', expiryDate: new Date(Date.now() + 180 * 24 * 60 * 60 * 1000) },
-        source: 'emergency-fallback',
-      };
+      return null;
     }
   }
 
   private async getLegalIssues(cnpj: string): Promise<any> {
     const cleanCnpj = cnpj.replace(/\D/g, '');
 
-    // Definir empresas com problemas legais específicos
-    const companiesWithLegalIssues: { [key: string]: any } = {
-      '07663140002302': { // Coteminas S.A. em Recuperação Judicial
-        processes: [
-          { type: 'Recuperação Judicial', court: 'Tribunal de Justiça MG', status: 'Em andamento desde 2024' },
-          { type: 'Execução Fiscal', court: 'Receita Federal', status: 'Ativo' },
-          { type: 'Ação trabalhista coletiva', court: 'TRT 3ª Região', status: 'Em andamento' },
-        ],
-        sanctions: [
-          { type: 'Multa trabalhista', agency: 'Ministério do Trabalho', amount: 250000, date: '2024-01-15' }
-        ],
-        restrictions: [
-          { type: 'Impedimento para contratar com poder público', agency: 'TCU' }
-        ],
-      },
-      '00776574000156': { // Americanas S.A. em Recuperação Judicial
-        processes: [
-          { type: 'Recuperação Judicial', court: 'Tribunal de Justiça RJ', status: 'Processo 0803087-20.2023.8.19.0001' },
-          { type: 'Ação Criminal - Fraude Contábil', court: 'Justiça Federal RJ', status: 'Em andamento' },
-          { type: 'Execução Fiscal Federal', court: 'Receita Federal', status: 'R$ 8,2 bilhões' },
-        ],
-        sanctions: [
-          { type: 'Multa CVM', agency: 'Comissão de Valores Mobiliários', amount: 500000000, date: '2023-06-15' }
-        ],
-        restrictions: [
-          { type: 'Suspensão de registro de companhia aberta', agency: 'CVM' },
-          { type: 'Impedimento para contratar com poder público', agency: 'TCU' }
-        ],
-      },
-      '76535764000143': { // Oi S.A. em Recuperação Judicial (segunda vez)
-        processes: [
-          { type: 'Recuperação Judicial (Segunda)', court: '7ª Vara Empresarial RJ', status: 'Processo 0809863-36.2023.8.19.0001' },
-          { type: 'Execução Fiscal', court: 'Receita Federal', status: 'Múltiplas execuções ativas' },
-          { type: 'Ações trabalhistas múltiplas', court: 'TRT 1ª Região', status: 'Dezenas de processos' },
-        ],
-        sanctions: [
-          { type: 'Multa ANATEL', agency: 'Agência Nacional de Telecomunicações', amount: 180000000, date: '2023-03-10' }
-        ],
-        restrictions: [
-          { type: 'Restrições regulatórias ANATEL', agency: 'ANATEL' }
-        ],
-      },
-      '22677520000842': { // Empresa com problemas identificada pelo usuário
-        processes: [
-          { type: 'Recuperação Judicial', court: 'Tribunal de Justiça', status: 'Em andamento' },
-          { type: 'Execução Fiscal Federal', court: 'Receita Federal', status: 'Múltiplas execuções' },
-          { type: 'Ação trabalhista', court: 'TRT', status: 'Em andamento' },
-        ],
-        sanctions: [
-          { type: 'Multa fiscal', agency: 'Receita Federal', amount: 2500000, date: '2024-02-10' }
-        ],
-        restrictions: [
-          { type: 'Impedimento para contratar com poder público', agency: 'TCU' },
-          { type: 'Restrição bancária', agency: 'BACEN' }
-        ],
-      },
-      '50564053000103': { // Empresa exemplo anterior
-        processes: [
-          { type: 'Recuperação Judicial', court: 'Tribunal de Justiça SP', status: 'Em andamento' },
-          { type: 'Execução Fiscal', court: 'Receita Federal', status: 'Ativo' },
-        ],
-        sanctions: [
-          { type: 'Multa ambiental', agency: 'IBAMA', amount: 150000, date: '2023-08-15' }
-        ],
-        restrictions: [
-          { type: 'Impedimento para contratar com poder público', agency: 'TCU' }
-        ],
-      },
-    };
+    try {
+      const recoveryData = await judicialRecoveryService.checkJudicialRecovery(cleanCnpj);
+      const processes: any[] = [];
 
-    // Implementation would call legal database APIs
-    if (!this.apiKey) {
-      if (companiesWithLegalIssues[cleanCnpj]) {
-        return {
-          ...companiesWithLegalIssues[cleanCnpj],
-          source: 'fallback',
-        };
+      if (Array.isArray(recoveryData.bankruptcies) && recoveryData.bankruptcies.length > 0) {
+        for (const rec of recoveryData.bankruptcies) {
+          processes.push({
+            type: rec.type === 'liquidacao' ? 'Liquidação Judicial/Extrajudicial' : 'Falência',
+            court: rec.court || rec.source,
+            status: rec.description,
+            processNumber: rec.processNumber,
+          });
+        }
       }
 
-      return {
-        processes: [],
-        sanctions: [],
-        restrictions: [],
-        source: 'fallback',
-      };
-    }
+      if (recoveryData.recoveryState === 'indication' || recoveryData.recoveryState === 'closure_indicated' || recoveryData.recoveryState === 'conflicting') {
+        processes.push({
+          type: 'Histórico ou indício de recuperação judicial',
+          court: recoveryData.source,
+          status: recoveryData.details || 'Detectada em fontes oficiais',
+        });
+      }
 
-    // Actual API implementation here
-    if (companiesWithLegalIssues[cleanCnpj]) {
-      return {
-        ...companiesWithLegalIssues[cleanCnpj],
-        source: 'legal-api',
-      };
+      if (processes.length > 0) {
+        return {
+          processes,
+          sanctions: [],
+          restrictions: [],
+          source: recoveryData.source, scope: "insolvency",
+        };
+      }
+    } catch (error) {
+      console.warn('Legal issues check failed:', error);
     }
 
     return {
       processes: [],
       sanctions: [],
       restrictions: [],
-      source: 'legal-api',
+      source: 'unavailable', verified: false,
     };
   }
 
   private async checkJudicialRecovery(cnpj: string): Promise<any> {
     const cleanCnpj = cnpj.replace(/\D/g, '');
 
-    // Usar o novo serviço de detecção automática
     try {
       const recoveryData = await judicialRecoveryService.checkJudicialRecovery(cleanCnpj);
-      const isInJudicialRecovery = recoveryData.isInRecovery;
+      const isInJudicialRecovery = recoveryData.recoveryState === 'confirmed';
+      const isBankrupt = recoveryData.isBankrupt || (recoveryData.bankruptcies?.length || 0) > 0;
 
-      console.log(`🔍 Automated judicial recovery detection: ${isInJudicialRecovery ? 'SIM' : 'NÃO'}`);
+      console.log(`🔍 Automated judicial recovery detection: ${recoveryData.recoveryState ?? 'unknown'} (Falência: ${isBankrupt ? 'SIM' : 'NÃO'})`);
       if (recoveryData.detectedBy.length > 0) {
         console.log(`📍 Detection sources: ${recoveryData.detectedBy.join(', ')}`);
       }
 
       return {
-        protests: isInJudicialRecovery ? [{
-          description: `Empresa em recuperação judicial (${recoveryData.details})`,
-          amount: 1000000,
-          date: new Date('2024-01-15')
-        }] : [],
-        bankruptcies: [],
+        protests: [],
+        protestsVerified: false,
+        bankruptcies: recoveryData.bankruptcies || [],
+        isBankrupt,
+        bankruptciesVerified: Boolean(isBankrupt || recoveryData.courtDatabaseVerified),
         judicialRecovery: isInJudicialRecovery,
-        serasaScore: isInJudicialRecovery ? 280 : 850,
+        judicialRecoveryVerified: Boolean(
+          isInJudicialRecovery || recoveryData.recoveryState === 'no_record'
+        ),
+        judicialRecoveryState: recoveryData.recoveryState,
+        judicialRecoveryDetails: recoveryData.details,
+        judicialRecoverySource: recoveryData.detectedBy.join(', ') || recoveryData.source,
+        judicialRecoveryReceiptUrl: recoveryData.receiptUrl,
+        serasaScore: null,
         source: recoveryData.source,
         detectionSources: recoveryData.detectedBy,
       };
     } catch (error) {
       console.error('Automated judicial recovery detection failed:', error);
 
-      // Fallback para lista manual apenas como último recurso
-      const judicialRecoveryCompanies = [
-        '07663140002302', // Coteminas S.A. em Recuperação Judicial
-        '00776574000156', // Americanas S.A. em Recuperação Judicial  
-        '76535764000143', // Oi S.A. em Recuperação Judicial (segunda vez)
-        '07575651000159', // Gol Linhas Aéreas (concluiu recuperação em junho 2025)
-        '17115437000164', // Avianca Brasil (em recuperação judicial)
-        '33041260000121', // Livrarias Saraiva (recuperação judicial)
-        '22677520000842', // Empresa adicional identificada pelo usuário
-        '50564053000103', // CNPJ exemplo anterior
-        '04032433000180', // ATMA PARTICIPACOES S.A. EM RECUPERACAO JUDICIAL
-      ];
-
-      const isInJudicialRecovery = judicialRecoveryCompanies.includes(cleanCnpj);
-      console.log(`🔍 Fallback judicial recovery detection: ${isInJudicialRecovery ? 'SIM' : 'NÃO'}`);
-
       return {
-        protests: isInJudicialRecovery ? [{
-          description: 'Empresa em recuperação judicial (base interna de fallback)',
-          amount: 500000,
-          date: new Date('2024-01-15')
-        }] : [],
+        protests: [],
+        protestsVerified: false,
         bankruptcies: [],
-        judicialRecovery: isInJudicialRecovery,
-        serasaScore: isInJudicialRecovery ? 280 : 850,
-        source: 'internal-database-fallback',
+        isBankrupt: false,
+        bankruptciesVerified: false,
+        judicialRecovery: false,
+        judicialRecoveryVerified: false,
+        serasaScore: null,
+        source: 'judicial-recovery-unavailable',
       };
     }
   }
@@ -476,7 +470,7 @@ class CNPJService {
       'EPP': 'PEQUENO PORTE',
       'PEQUENO PORTE': 'PEQUENO PORTE',
       // DEMAIS = all other companies NOT classified as ME or EPP by Receita Federal
-      'DEMAIS': 'GRANDE',
+      'DEMAIS': 'DEMAIS',
       'GRANDE EMPRESA': 'GRANDE EMPRESA',
       'GRANDE': 'GRANDE EMPRESA',
     };
@@ -550,27 +544,12 @@ class CNPJService {
   }
 
 
-  private parseBrazilianDate(dateString: string | null | undefined): Date {
-    if (!dateString) return new Date();
-
-    try {
-      // Handle Brazilian date format from ReceitaWS API (DD/MM/YYYY)
-      if (dateString.includes('/')) {
-        const [day, month, year] = dateString.split('/').map(Number);
-        return new Date(year, month - 1, day); // month is 0-indexed
-      }
-
-      // Handle ISO date format (YYYY-MM-DD)
-      if (dateString.includes('-')) {
-        const [year, month, day] = dateString.split('-').map(Number);
-        return new Date(year, month - 1, day);
-      }
-
-      return new Date();
-    } catch (error) {
-      console.warn('Error parsing date:', dateString, error);
-      return new Date();
-    }
+  private parseBrazilianDate(input: string | null | undefined): Date | null {
+    if (!input) return null;
+    const iso = input.trim().replace(/^(\d{2})\/(\d{2})\/(\d{4})$/, '$3-$2-$1').split('T')[0];
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return null;
+    const date = new Date(iso + 'T12:00:00Z');
+    return Number.isFinite(date.getTime()) && date.toISOString().startsWith(iso) ? date : null;
   }
 
 

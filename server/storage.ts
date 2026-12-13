@@ -43,11 +43,12 @@ export interface IStorage {
   // Partner operations
   getPartnersBySupplier(supplierId: string): Promise<Partner[]>;
   createPartner(partner: InsertPartner): Promise<Partner>;
+  replacePartnersForSupplier(supplierId: string, partnerList: InsertPartner[]): Promise<Partner[]>;
 
   // Alert operations
   getAlertsByUser(userId: string, unreadOnly?: boolean): Promise<Alert[]>;
   createAlert(alert: InsertAlert): Promise<Alert>;
-  markAlertAsRead(id: string): Promise<Alert>;
+  markAlertAsRead(id: string, userId: string): Promise<Alert | undefined>;
 
   // Statistics
   getUserStats(userId: string): Promise<any>;
@@ -216,6 +217,14 @@ export class DatabaseStorage implements IStorage {
     return created;
   }
 
+  async replacePartnersForSupplier(supplierId: string, partnerList: InsertPartner[]): Promise<Partner[]> {
+    await db.delete(partners).where(eq(partners.supplierId, supplierId));
+    if (partnerList.length === 0) {
+      return [];
+    }
+    return await db.insert(partners).values(partnerList).returning();
+  }
+
   // Alert operations
   async getAlertsByUser(userId: string, unreadOnly = false): Promise<Alert[]> {
     const conditions = [eq(alerts.userId, userId)];
@@ -236,11 +245,11 @@ export class DatabaseStorage implements IStorage {
     return created;
   }
 
-  async markAlertAsRead(id: string): Promise<Alert> {
+  async markAlertAsRead(id: string, userId: string): Promise<Alert | undefined> {
     const [updated] = await db
       .update(alerts)
       .set({ isRead: true })
-      .where(eq(alerts.id, id))
+      .where(and(eq(alerts.id, id), eq(alerts.userId, userId)))
       .returning();
     return updated;
   }
@@ -283,9 +292,9 @@ export class DatabaseStorage implements IStorage {
       return { high: 0, medium: 0, low: 0 };
     }
 
-    const high = validationList.filter(v => v.score >= 80).length;
-    const medium = validationList.filter(v => v.score >= 50 && v.score < 80).length;
-    const low = validationList.filter(v => v.score < 50).length;
+    const high = validationList.filter((v: { score: number }) => v.score >= 80).length;
+    const medium = validationList.filter((v: { score: number }) => v.score >= 50 && v.score < 80).length;
+    const low = validationList.filter((v: { score: number }) => v.score < 50).length;
 
     return {
       high: Math.round((high / total) * 100),

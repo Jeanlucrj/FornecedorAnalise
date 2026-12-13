@@ -1,5 +1,8 @@
 import { useState, useEffect } from "react";
+import { useLocation } from "wouter";
 import { useQuery, useMutation } from "@tanstack/react-query";
+import Navbar from "@/components/layout/navbar";
+import Sidebar from "@/components/layout/sidebar";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -14,6 +17,7 @@ import { isUnauthorizedError } from "@/lib/authUtils";
 import { PLANS } from "@shared/plans";
 
 export default function SettingsPage() {
+  const [, setLocation] = useLocation();
   const { toast } = useToast();
   const [notificationsEnabled, setNotificationsEnabled] = useState(true);
   const [autoRefreshEnabled, setAutoRefreshEnabled] = useState(false);
@@ -28,17 +32,19 @@ export default function SettingsPage() {
     retry: false,
   });
 
-  // Handle unauthorized error
-  if (error && isUnauthorizedError(error as Error)) {
-    toast({
-      title: "Unauthorized",
-      description: "You are logged out. Logging in again...",
-      variant: "destructive",
-    });
-    if (!isLoading && !user) {
-      window.location.href = "/";
+  // Handle unauthorized error safely inside useEffect
+  useEffect(() => {
+    if (error && isUnauthorizedError(error as Error)) {
+      toast({
+        title: "Sessão expirada",
+        description: "Você foi desconectado. Faça login novamente.",
+        variant: "destructive",
+      });
+      if (!isLoading && !user) {
+        setLocation("/");
+      }
     }
-  }
+  }, [error, isLoading, user, toast, setLocation]);
 
   // Load current user settings into state
   useEffect(() => {
@@ -98,26 +104,37 @@ export default function SettingsPage() {
   };
 
   const handleGoBack = () => {
-    window.location.href = "/";
+    setLocation("/");
   };
 
   if (isLoading) {
     return (
-      <div className="p-6 space-y-6">
-        <div className="flex items-center space-x-4">
-          <Skeleton className="h-10 w-10" />
-          <Skeleton className="h-8 w-48" />
-        </div>
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <Skeleton className="h-64 w-full" />
-          <Skeleton className="h-64 w-full" />
+      <div className="min-h-screen bg-background">
+        <Navbar />
+        <div className="flex pt-16">
+          <Sidebar />
+          <main className="flex-1 lg:ml-64 p-6 space-y-6">
+            <div className="flex items-center space-x-4">
+              <Skeleton className="h-10 w-10" />
+              <Skeleton className="h-8 w-48" />
+            </div>
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              <Skeleton className="h-64 w-full" />
+              <Skeleton className="h-64 w-full" />
+            </div>
+          </main>
         </div>
       </div>
     );
   }
 
   return (
-    <div className="p-6 space-y-6" data-testid="settings-page">
+    <div className="min-h-screen bg-background">
+      <Navbar />
+      <div className="flex pt-16">
+        <Sidebar />
+        <main className="flex-1 lg:ml-64 transition-all duration-300">
+          <div className="p-6 space-y-6" data-testid="settings-page">
       {/* Header */}
       <div className="flex items-center justify-between">
         <div className="flex items-center space-x-4">
@@ -380,6 +397,9 @@ export default function SettingsPage() {
           <Save className="w-4 h-4 mr-2" />
           Salvar Configurações
         </Button>
+      </div>
+          </div>
+        </main>
       </div>
     </div>
   );

@@ -1,3 +1,5 @@
+import { FinancialFindings, ComplianceFindings, Coverage } from "@/components/validation/evidence";
+import { useEffect } from "react";
 import { useParams, useLocation } from "wouter";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -7,12 +9,13 @@ import { StatusBadge } from "@/components/ui/status-badge";
 import { useToast } from "@/hooks/use-toast";
 import { downloadPDF } from "@/lib/pdfExport";
 import { apiRequest } from "@/lib/queryClient";
-import { ArrowLeft, Building, Download, RefreshCw, Calendar, MapPin, Phone, Mail, Eye, FileText, Shield, TrendingUp, Users, CheckCircle, XCircle, AlertTriangle } from "lucide-react";
+import { SendToErpButton } from "@/components/validation/send-to-erp-button";
+import { ArrowLeft, Building, Download, RefreshCw, Calendar, MapPin, Phone, Mail, Eye, FileText, Shield, TrendingUp, Users, CheckCircle, XCircle, AlertTriangle, ExternalLink } from "lucide-react";
 import { isUnauthorizedError } from "@/lib/authUtils";
 
 export default function ValidationDetail() {
   const { id } = useParams<{ id: string }>();
-  const [location] = useLocation();
+  const [location, setLocation] = useLocation();
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
@@ -29,25 +32,26 @@ export default function ValidationDetail() {
         throw new Error('CNPJ não encontrado para revalidação');
       }
 
-      const response = await apiRequest(`/api/validate`, 'POST', {
+      const response = await apiRequest('POST', '/api/validate', {
         cnpj: validation.supplier.cnpj,
-        analysisType: validation.validation.analysisType || 'complete'
+        analysisType: 'complete',
       });
 
-      return response;
+      return response.json();
     },
-    onSuccess: (newValidation) => {
-      // Update the current validation data in cache
-      queryClient.setQueryData([`/api/validations/${id}`], newValidation);
-
-      // Invalidate related queries
+    onSuccess: (newValidation: any) => {
       queryClient.invalidateQueries({ queryKey: ['/api/validations'] });
-      queryClient.invalidateQueries({ queryKey: ['/api/dashboard'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/dashboard/stats'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/dashboard/recent'] });
 
       toast({
-        title: "Validação Atualizada",
-        description: "Os dados foram atualizados com sucesso!",
+        title: "Revalidação concluída",
+        description: "Consulta atualizada com as fontes oficiais mais recentes.",
       });
+
+      if (newValidation?.validation?.id) {
+        setLocation(`/validation/${newValidation.validation.id}`);
+      }
     },
     onError: (error: any) => {
       toast({
@@ -65,17 +69,19 @@ export default function ValidationDetail() {
   // Set the correct view based on analysis type from database
   const isQuickView = isQuickAnalysisType || urlHasQuickView;
 
-  // Handle unauthorized error
-  if (error && isUnauthorizedError(error as Error)) {
-    toast({
-      title: "Unauthorized",
-      description: "You are logged out. Logging in again...",
-      variant: "destructive",
-    });
-    if (!isLoading) { // Removed !user as it's not defined in this scope
-      window.location.href = "/";
+  // Handle unauthorized error safely inside useEffect
+  useEffect(() => {
+    if (error && isUnauthorizedError(error as Error)) {
+      toast({
+        title: "Sessão expirada",
+        description: "Você foi desconectado. Faça login novamente.",
+        variant: "destructive",
+      });
+      if (!isLoading) {
+        setLocation("/");
+      }
     }
-  }
+  }, [error, isLoading, toast, setLocation]);
 
   const handleExportPDF = async () => {
     if (!validation) return;
@@ -198,6 +204,16 @@ export default function ValidationDetail() {
         </div>
 
         <div className="flex items-center space-x-2">
+          <Button
+            variant="outline"
+            onClick={() => revalidateMutation.mutate()}
+            disabled={revalidateMutation.isPending || !supplier?.cnpj}
+            data-testid="button-revalidate"
+          >
+            <RefreshCw className={`w-4 h-4 mr-2 ${revalidateMutation.isPending ? 'animate-spin' : ''}`} />
+            {revalidateMutation.isPending ? 'Revalidando...' : 'Revalidar'}
+          </Button>
+          <SendToErpButton validationId={validationData.id} />
           <Button variant="outline" onClick={handleExportPDF} data-testid="button-export-pdf">
             <Download className="w-4 h-4 mr-2" />
             Exportar PDF
@@ -243,7 +259,8 @@ export default function ValidationDetail() {
                   <div>
                     <label className="text-sm font-medium text-muted-foreground">Status</label>
                     <div className="mt-1">
-                      <StatusBadge status={validationData.status} />
+                      <Coverage assessment={validationData.cadastralStatus?.assessment} />
+              <StatusBadge status={validationData.status} />
                     </div>
                   </div>
                 </div>
@@ -302,7 +319,20 @@ export default function ValidationDetail() {
                     </div>
                     <div>
                       <label className="text-sm font-medium text-muted-foreground">Situação Legal</label>
-                      <p className="text-foreground">{supplier?.legalStatus || 'N/A'}</p>
+                      <div className="flex flex-wrap items-center gap-2 mt-0.5">
+                        <p className="text-foreground">{supplier?.legalStatus || 'N/A'}</p>
+                        {validationData.financialHealth?.isBankrupt && (
+                          <span className="px-2 py-0.5 text-xs font-semibold rounded bg-red-600 text-white">
+                            FALIDA
+                          </span>
+                        )}
+                        {!validationData.financialHealth?.isBankrupt &&
+                          validationData.financialHealth?.judicialRecovery && (
+                            <span className="px-2 py-0.5 text-xs font-semibold rounded bg-red-600 text-white">
+                              EM RECUPERAÇÃO JUDICIAL
+                            </span>
+                          )}
+                      </div>
                     </div>
                     <div>
                       <label className="text-sm font-medium text-muted-foreground">Porte da Empresa</label>
@@ -392,10 +422,18 @@ export default function ValidationDetail() {
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                       <div>
                         <label className="text-sm font-medium text-muted-foreground">Situação RF</label>
-                        <p className={`font-medium ${validationData.cadastralStatus?.status === 'APROVADO' ? 'text-green-600' : 'text-red-600'
-                          }`}>
-                          {validationData.cadastralStatus?.status || 'N/A'}
-                        </p>
+                        {(() => {
+                          const rfStatus =
+                            validationData.cadastralStatus?.status || supplier?.legalStatus || 'N/A';
+                          const isRfActive = ['ATIVA', 'REGULAR', 'APROVADO'].includes(
+                            String(rfStatus).toUpperCase().trim()
+                          );
+                          return (
+                            <p className={`font-medium ${isRfActive ? 'text-green-600' : 'text-red-600'}`}>
+                              {rfStatus}
+                            </p>
+                          );
+                        })()}
                       </div>
                       <div>
                         <label className="text-sm font-medium text-muted-foreground">Data de Abertura</label>
@@ -412,6 +450,135 @@ export default function ValidationDetail() {
                         </p>
                       </div>
                     </div>
+
+                    {(validationData.cadastralStatus?.simplesNacional ||
+                      validationData.cadastralStatus?.sintegra ||
+                      validationData.cadastralStatus?.brasilApi?.cepVerification ||
+                      validationData.cadastralStatus?.brasilApi?.domainVerification) && (
+                      <div className="pt-4 border-t border-border/60">
+                        <h4 className="text-sm font-semibold text-foreground mb-3">
+                          Dados Fiscais, Endereço &amp; Domínio
+                        </h4>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
+                          {validationData.cadastralStatus?.simplesNacional && !validationData.cadastralStatus.simplesNacional.unverified && (
+                            <div className="p-3 rounded-lg border border-border/60 bg-muted/20 space-y-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-muted-foreground font-medium">Simples Nacional / MEI</span>
+                                <span className="font-semibold text-foreground">
+                                  {validationData.cadastralStatus.simplesNacional.optanteMei
+                                    ? 'MEI (Optante)'
+                                    : validationData.cadastralStatus.simplesNacional.optanteSimples
+                                      ? 'Optante'
+                                      : 'Não Optante'}
+                                </span>
+                              </div>
+                              <p className="text-xs text-muted-foreground">
+                                {validationData.cadastralStatus.simplesNacional.simplesSituacao}
+                              </p>
+                              {validationData.cadastralStatus.simplesNacional.receiptUrl && (
+                                <a
+                                  href={validationData.cadastralStatus.simplesNacional.receiptUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
+                                >
+                                  Ver comprovante
+                                  <ExternalLink className="w-3 h-3" />
+                                </a>
+                              )}
+                            </div>
+                          )}
+
+                          {validationData.cadastralStatus?.sintegra && (
+                            <div className="p-3 rounded-lg border border-border/60 bg-muted/20 space-y-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-muted-foreground font-medium">
+                                  SINTEGRA / IE {validationData.cadastralStatus.sintegra.uf ? `(${validationData.cadastralStatus.sintegra.uf})` : ''}
+                                </span>
+                                <span className="font-semibold text-foreground">
+                                  {validationData.cadastralStatus.sintegra.status === 'found'
+                                    ? validationData.cadastralStatus.sintegra.inscricaoEstadual || 'Habilitada'
+                                    : validationData.cadastralStatus.sintegra.status === 'not_registered'
+                                      ? 'Sem IE / Não contribuinte'
+                                      : 'Não verificada'}
+                                </span>
+                              </div>
+                              {(validationData.cadastralStatus.sintegra.situacaoCadastral || validationData.cadastralStatus.sintegra.issue) && (
+                                <p className="text-xs text-muted-foreground">
+                                  {validationData.cadastralStatus.sintegra.situacaoCadastral || validationData.cadastralStatus.sintegra.issue}
+                                </p>
+                              )}
+                              {validationData.cadastralStatus.sintegra.receiptUrl && (
+                                <a
+                                  href={validationData.cadastralStatus.sintegra.receiptUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
+                                >
+                                  Ver comprovante
+                                  <ExternalLink className="w-3 h-3" />
+                                </a>
+                              )}
+                            </div>
+                          )}
+
+                          {validationData.cadastralStatus?.brasilApi?.cepVerification && (
+                            <div className="p-3 rounded-lg border border-border/60 bg-muted/20 space-y-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-muted-foreground font-medium">CEP &amp; Geolocalização (BrasilAPI)</span>
+                                <span
+                                  className={`font-semibold ${
+                                    validationData.cadastralStatus.brasilApi.cepVerification.addressMatch
+                                      ? 'text-green-600'
+                                      : 'text-amber-600'
+                                  }`}
+                                >
+                                  {validationData.cadastralStatus.brasilApi.cepVerification.addressMatch
+                                    ? 'VALIDADO'
+                                    : 'DIVERGENTE'}
+                                </span>
+                              </div>
+                              <p className="text-xs text-muted-foreground">
+                                {validationData.cadastralStatus.brasilApi.cepVerification.city}/{validationData.cadastralStatus.brasilApi.cepVerification.state} — CEP {validationData.cadastralStatus.brasilApi.cepVerification.cep}
+                              </p>
+                              {validationData.cadastralStatus.brasilApi.cepVerification.googleMapsUrl && (
+                                <a
+                                  href={validationData.cadastralStatus.brasilApi.cepVerification.googleMapsUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
+                                >
+                                  Abrir no Google Maps
+                                  <ExternalLink className="w-3 h-3" />
+                                </a>
+                              )}
+                            </div>
+                          )}
+
+                          {validationData.cadastralStatus?.brasilApi?.domainVerification && (
+                            <div className="p-3 rounded-lg border border-border/60 bg-muted/20 space-y-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-muted-foreground font-medium">Domínio Corporativo (Registro.br)</span>
+                                <span
+                                  className={`font-semibold ${
+                                    validationData.cadastralStatus.brasilApi.domainVerification.active
+                                      ? 'text-green-600'
+                                      : 'text-amber-600'
+                                  }`}
+                                >
+                                  {validationData.cadastralStatus.brasilApi.domainVerification.active
+                                    ? 'ATIVO'
+                                    : validationData.cadastralStatus.brasilApi.domainVerification.status}
+                                </span>
+                              </div>
+                              <p className="text-xs text-muted-foreground">
+                                {validationData.cadastralStatus.brasilApi.domainVerification.domain}
+                              </p>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
                   </CardContent>
                 </Card>
               )}
@@ -426,29 +593,39 @@ export default function ValidationDetail() {
                     </CardTitle>
                   </CardHeader>
                   <CardContent className="space-y-4">
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                      <div>
-                        <label className="text-sm font-medium text-muted-foreground">Protestos</label>
-                        <p className={`font-medium ${(validationData.financialHealth?.protests?.length || 0) === 0 ? 'text-green-600' : 'text-red-600'
-                          }`}>
-                          {(validationData.financialHealth?.protests?.length || 0) === 0 ? 'NENHUM' : `${validationData.financialHealth.protests.length} encontrado(s)`}
-                        </p>
-                      </div>
-                      <div>
-                        <label className="text-sm font-medium text-muted-foreground">Falências</label>
-                        <p className={`font-medium ${(validationData.financialHealth?.bankruptcies?.length || 0) === 0 ? 'text-green-600' : 'text-red-600'
-                          }`}>
-                          {(validationData.financialHealth?.bankruptcies?.length || 0) === 0 ? 'NENHUMA' : `${validationData.financialHealth.bankruptcies.length} encontrada(s)`}
-                        </p>
-                      </div>
-                      <div>
-                        <label className="text-sm font-medium text-muted-foreground">Recuperação Judicial</label>
-                        <p className={`font-medium ${!validationData.financialHealth?.judicialRecovery ? 'text-green-600' : 'text-red-600'
-                          }`}>
-                          {!validationData.financialHealth?.judicialRecovery ? 'NÃO' : 'SIM'}
-                        </p>
-                      </div>
-                    </div>
+                    <FinancialFindings data={validationData.financialHealth} />
+                      {validationData.financialHealth?.pgfnDebtors && (
+                        <div>
+                          <label className="text-sm font-medium text-muted-foreground">Dívida Ativa Federal (PGFN)</label>
+                          <p
+                            className={`font-medium ${
+                              validationData.financialHealth.pgfnDebtors.unverified
+                                ? 'text-amber-600'
+                                : validationData.financialHealth.pgfnDebtors.hasDebts
+                                  ? 'text-red-600'
+                                  : 'text-green-600'
+                            }`}
+                          >
+                            {validationData.financialHealth.pgfnDebtors.unverified
+                              ? 'NÃO VERIFICADA'
+                              : validationData.financialHealth.pgfnDebtors.hasDebts
+                                ? validationData.financialHealth.pgfnDebtors.totalDebtFormatted || 'CONSTA DÉBITO'
+                                : 'NADA CONSTA'}
+                          </p>
+                          {validationData.financialHealth.pgfnDebtors.receiptUrl && (
+                            <a
+                              href={validationData.financialHealth.pgfnDebtors.receiptUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-xs text-primary hover:underline mt-0.5"
+                            >
+                              Ver comprovante
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                          )}
+                        </div>
+                      )}
+
                   </CardContent>
                 </Card>
               )}
@@ -464,62 +641,80 @@ export default function ValidationDetail() {
                   </CardHeader>
                   <CardContent className="space-y-4">
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <div className="flex items-center justify-between">
-                        <label className="text-sm font-medium text-muted-foreground">Federal</label>
-                        <div className="flex items-center space-x-2">
-                          {validationData.certificates?.federal?.status === 'valid' ? (
-                            <CheckCircle className="w-4 h-4 text-green-600" />
-                          ) : (
-                            <XCircle className="w-4 h-4 text-red-600" />
-                          )}
-                          <span className={`font-medium ${validationData.certificates?.federal?.status === 'valid' ? 'text-green-600' : 'text-red-600'
-                            }`}>
-                            {validationData.certificates?.federal?.status === 'valid' ? 'VÁLIDA' : 'INVÁLIDA'}
-                          </span>
-                        </div>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <label className="text-sm font-medium text-muted-foreground">Estadual</label>
-                        <div className="flex items-center space-x-2">
-                          {validationData.certificates?.state?.status === 'valid' ? (
-                            <CheckCircle className="w-4 h-4 text-green-600" />
-                          ) : (
-                            <XCircle className="w-4 h-4 text-red-600" />
-                          )}
-                          <span className={`font-medium ${validationData.certificates?.state?.status === 'valid' ? 'text-green-600' : 'text-red-600'
-                            }`}>
-                            {validationData.certificates?.state?.status === 'valid' ? 'VÁLIDA' : 'INVÁLIDA'}
-                          </span>
-                        </div>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <label className="text-sm font-medium text-muted-foreground">Municipal</label>
-                        <div className="flex items-center space-x-2">
-                          {validationData.certificates?.municipal?.status === 'valid' ? (
-                            <CheckCircle className="w-4 h-4 text-green-600" />
-                          ) : (
-                            <XCircle className="w-4 h-4 text-red-600" />
-                          )}
-                          <span className={`font-medium ${validationData.certificates?.municipal?.status === 'valid' ? 'text-green-600' : 'text-red-600'
-                            }`}>
-                            {validationData.certificates?.municipal?.status === 'valid' ? 'VÁLIDA' : 'INVÁLIDA'}
-                          </span>
-                        </div>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <label className="text-sm font-medium text-muted-foreground">Trabalhista</label>
-                        <div className="flex items-center space-x-2">
-                          {validationData.certificates?.labor?.status === 'valid' ? (
-                            <CheckCircle className="w-4 h-4 text-green-600" />
-                          ) : (
-                            <XCircle className="w-4 h-4 text-red-600" />
-                          )}
-                          <span className={`font-medium ${validationData.certificates?.labor?.status === 'valid' ? 'text-green-600' : 'text-red-600'
-                            }`}>
-                            {validationData.certificates?.labor?.status === 'valid' ? 'VÁLIDA' : 'INVÁLIDA'}
-                          </span>
-                        </div>
-                      </div>
+                      {[
+                        { key: 'federal', label: 'Federal' },
+                        { key: 'state', label: 'Estadual' },
+                        { key: 'municipal', label: 'Municipal' },
+                        { key: 'labor', label: 'Trabalhista' },
+                        ...(validationData.certificates?.fgts
+                          ? [{ key: 'fgts', label: 'FGTS / CRF (Caixa)' }]
+                          : []),
+                      ].map(({ key, label }) => {
+                        const cert = validationData.certificates?.[key];
+                        const status = cert?.status;
+                        const isValid = status === 'valid';
+                        const isUnverified = !status || status === 'unverified';
+                        const isExpiring = status === 'expiring';
+
+                        return (
+                          <div key={key} className="p-3 rounded-lg border border-border/60 bg-muted/20 space-y-1.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <label className="text-sm font-medium text-muted-foreground">{label}</label>
+                              <div className="flex items-center space-x-2">
+                                {isValid ? (
+                                  <CheckCircle className="w-4 h-4 text-green-600" />
+                                ) : isUnverified || isExpiring ? (
+                                  <AlertTriangle className="w-4 h-4 text-amber-500" />
+                                ) : (
+                                  <XCircle className="w-4 h-4 text-red-600" />
+                                )}
+                                <span
+                                  className={`font-medium text-sm ${
+                                    isValid
+                                      ? 'text-green-600'
+                                      : isUnverified || isExpiring
+                                        ? 'text-amber-600'
+                                        : 'text-red-600'
+                                  }`}
+                                >
+                                  {isValid
+                                    ? 'VÁLIDA'
+                                    : isUnverified
+                                      ? 'NÃO VERIFICADA'
+                                      : isExpiring
+                                        ? 'VENCENDO'
+                                        : cert?.status === 'expired' ? 'VENCIDA' : 'COM PENDÊNCIA'}
+                                </span>
+                              </div>
+                            </div>
+                            {!isUnverified && (cert?.expiryDate || cert?.documentNumber) && (
+                              <p className="text-xs text-muted-foreground">
+                                {cert?.expiryDate ? `Validade: ${formatDate(cert.expiryDate)}` : ''}
+                                {cert?.expiryDate && cert?.documentNumber ? ' • ' : ''}
+                                {cert?.documentNumber ? `Cód: ${cert.documentNumber}` : ''}
+                              </p>
+                            )}
+                            {cert?.processCount != null && <p className="text-sm">{cert.processCount} processo(s) na CNDT</p>}
+                            {cert?.note && (
+                              <p className="text-xs text-muted-foreground">{cert.note}</p>
+                            )}
+                            {!isValid && cert?.issue && (
+                              <p className="text-xs text-muted-foreground line-clamp-2">{cert.issue}</p>
+                            )}
+                            {cert?.receiptUrl && (
+                              <a
+                                href={cert.receiptUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
+                              >
+                                Ver comprovante
+                                <ExternalLink className="w-3 h-3" />
+                              </a>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
                   </CardContent>
                 </Card>
@@ -535,56 +730,183 @@ export default function ValidationDetail() {
                     </CardTitle>
                   </CardHeader>
                   <CardContent className="space-y-4">
-                    <div className="flex items-center justify-between p-4 bg-muted rounded-lg">
-                      <div>
-                        <label className="text-sm font-medium text-muted-foreground">Score de Compliance</label>
-                        <div className="flex items-center space-x-3 mt-1">
-                          <span className="text-2xl font-bold text-foreground">
-                            {validationData.riskAnalysis?.complianceScore || validationData.score}/100
-                          </span>
-                          <span className={`px-2 py-1 text-xs font-medium rounded-full ${(validationData.riskAnalysis?.complianceScore || validationData.score) >= 70
-                            ? 'bg-green-100 text-green-800'
-                            : (validationData.riskAnalysis?.complianceScore || validationData.score) >= 50
-                              ? 'bg-yellow-100 text-yellow-800'
-                              : 'bg-red-100 text-red-800'
-                            }`}>
-                            {(validationData.riskAnalysis?.complianceScore || validationData.score) >= 70
-                              ? 'ADEQUADO'
-                              : (validationData.riskAnalysis?.complianceScore || validationData.score) >= 50
-                                ? 'MODERADO'
-                                : 'INADEQUADO'}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-
-                    {validationData.riskAnalysis?.checks && (
-                      <div>
-                        <label className="text-sm font-medium text-muted-foreground mb-2 block">Verificações de Compliance</label>
-                        <div className="space-y-2">
-                          {Object.entries(validationData.riskAnalysis.checks).map(([key, value]: [string, any]) => (
-                            <div key={key} className="flex items-center justify-between">
-                              <span className="text-sm text-foreground capitalize">{key.replace(/_/g, ' ')}</span>
-                              <div className="flex items-center space-x-1">
-                                {value?.status === 'passed' ? (
-                                  <CheckCircle className="w-4 h-4 text-green-600" />
-                                ) : value?.status === 'warning' ? (
-                                  <AlertTriangle className="w-4 h-4 text-yellow-600" />
-                                ) : (
-                                  <XCircle className="w-4 h-4 text-red-600" />
+                    <ComplianceFindings data={validationData.riskAnalysis} />
+                    {validationData.riskAnalysis?.complianceChecks && (
+                      <div><div className="space-y-2">
+                          {validationData.riskAnalysis.esg?.ibama && (
+                            <div className="p-3 rounded-lg border border-border/60 bg-muted/20 flex items-center justify-between gap-2">
+                              <div>
+                                <div className="text-foreground font-medium">IBAMA (Ambiental / ESG)</div>
+                                {(validationData.riskAnalysis.esg.ibama.receiptUrl ||
+                                  validationData.riskAnalysis.complianceReceipts?.ibama) && (
+                                  <a
+                                    href={
+                                      validationData.riskAnalysis.esg.ibama.receiptUrl ||
+                                      validationData.riskAnalysis.complianceReceipts?.ibama
+                                    }
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 text-xs text-primary hover:underline mt-0.5"
+                                  >
+                                    Ver comprovante
+                                    <ExternalLink className="w-3 h-3" />
+                                  </a>
                                 )}
-                                <span className={`text-xs ${value?.status === 'passed' ? 'text-green-600' :
-                                  value?.status === 'warning' ? 'text-yellow-600' : 'text-red-600'
-                                  }`}>
-                                  {value?.status === 'passed' ? 'OK' :
-                                    value?.status === 'warning' ? 'ATENÇÃO' : 'FALHOU'}
-                                </span>
                               </div>
+                              <span
+                                className={`font-semibold text-xs ${
+                                  validationData.riskAnalysis.esg.ibama.status === 'regular'
+                                    ? 'text-green-600'
+                                    : validationData.riskAnalysis.esg.ibama.status === 'irregular'
+                                      ? 'text-red-600'
+                                      : validationData.riskAnalysis.esg.ibama.status === 'not_applicable' ||
+                                          validationData.riskAnalysis.esg.ibama.status === 'not_registered'
+                                        ? 'text-muted-foreground'
+                                        : 'text-amber-600'
+                                }`}
+                              >
+                                {validationData.riskAnalysis.esg.ibama.status === 'regular'
+                                  ? 'REGULAR'
+                                  : validationData.riskAnalysis.esg.ibama.status === 'irregular'
+                                    ? 'IRREGULAR'
+                                    : validationData.riskAnalysis.esg.ibama.status === 'not_applicable' ||
+                                        validationData.riskAnalysis.esg.ibama.status === 'not_registered'
+                                      ? 'Sem registro'
+                                      : 'NÃO VERIFICADO'}
+                              </span>
                             </div>
-                          ))}
+                          )}
+
+                          {validationData.financialHealth?.pgfnDebtors && (
+                            <div className="p-3 rounded-lg border border-border/60 bg-muted/20 flex items-center justify-between gap-2">
+                              <div>
+                                <div className="text-foreground font-medium">Dívida Ativa Federal (PGFN)</div>
+                                {validationData.financialHealth.pgfnDebtors.receiptUrl && (
+                                  <a
+                                    href={validationData.financialHealth.pgfnDebtors.receiptUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 text-xs text-primary hover:underline mt-0.5"
+                                  >
+                                    Ver comprovante
+                                    <ExternalLink className="w-3 h-3" />
+                                  </a>
+                                )}
+                              </div>
+                              <span
+                                className={`font-semibold text-xs ${
+                                  validationData.financialHealth.pgfnDebtors.unverified
+                                    ? 'text-amber-600'
+                                    : validationData.financialHealth.pgfnDebtors.hasDebts
+                                      ? 'text-red-600'
+                                      : 'text-green-600'
+                                }`}
+                              >
+                                {validationData.financialHealth.pgfnDebtors.unverified
+                                  ? 'NÃO VERIFICADA'
+                                  : validationData.financialHealth.pgfnDebtors.hasDebts
+                                    ? 'CONSTA'
+                                    : 'NADA CONSTA'}
+                              </span>
+                            </div>
+                          )}
                         </div>
                       </div>
                     )}
+
+                    {Array.isArray(validationData.riskAnalysis?.riskFactors) &&
+                      validationData.riskAnalysis.riskFactors.length > 0 && (
+                        <div className="space-y-2">
+                          <label className="text-sm font-medium text-foreground flex items-center gap-1.5">
+                            <AlertTriangle className="w-4 h-4 text-amber-500" />
+                            Fatores de Risco Identificados
+                          </label>
+                          <div className="space-y-1.5">
+                            {validationData.riskAnalysis.riskFactors.map((factor: any, idx: number) => (
+                              <div
+                                key={idx}
+                                className="text-xs text-amber-800 dark:text-amber-200 bg-amber-500/10 border border-amber-500/20 p-2.5 rounded-md"
+                              >
+                                • {typeof factor === 'string' ? factor : factor?.description}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                    {Array.isArray(validationData.riskAnalysis?.recommendations) &&
+                      validationData.riskAnalysis.recommendations.length > 0 && (
+                        <div className="space-y-2">
+                          <label className="text-sm font-medium text-foreground block">
+                            Recomendações
+                          </label>
+                          <div className="space-y-1.5">
+                            {validationData.riskAnalysis.recommendations.map((rec: string, idx: number) => (
+                              <div
+                                key={idx}
+                                className="text-xs text-blue-800 dark:text-blue-200 bg-blue-500/10 border border-blue-500/20 p-2.5 rounded-md"
+                              >
+                                • {rec}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                    {Array.isArray(validationData.riskAnalysis?.dataSourcers) &&
+                      validationData.riskAnalysis.dataSourcers.length > 0 && (
+                        <p className="text-xs text-muted-foreground pt-2 border-t border-border/60">
+                          Fontes consultadas: {validationData.riskAnalysis.dataSourcers.join(', ')}
+                        </p>
+                      )}
+                  </CardContent>
+                </Card>
+              )}
+
+              {/* Ocorrências Jurídicas / Processos */}
+              {((validationData.legalIssues?.processes?.length || 0) > 0 ||
+                (validationData.legalIssues?.sanctions?.length || 0) > 0 ||
+                (validationData.legalIssues?.restrictions?.length || 0) > 0) && (
+                <Card data-testid="card-legal-issues">
+                  <CardHeader>
+                    <CardTitle className="flex items-center space-x-2">
+                      <Shield className="w-5 h-5 text-red-600" />
+                      <span>Ocorrências Jurídicas / Processos</span>
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent className="space-y-3">
+                    {(validationData.legalIssues.processes || []).map((proc: any, idx: number) => (
+                      <div
+                        key={`proc-${idx}`}
+                        className="p-3 rounded-lg border border-red-500/30 bg-red-500/5 space-y-1"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-sm text-foreground">{proc.type}</span>
+                          {proc.court && (
+                            <span className="text-xs text-muted-foreground">{proc.court}</span>
+                          )}
+                        </div>
+                        {proc.status && (
+                          <p className="text-xs text-muted-foreground">{proc.status}</p>
+                        )}
+                      </div>
+                    ))}
+                    {(validationData.legalIssues.sanctions || []).map((sanc: any, idx: number) => (
+                      <div
+                        key={`sanc-${idx}`}
+                        className="p-3 rounded-lg border border-red-500/30 bg-red-500/5 text-xs text-foreground"
+                      >
+                        {sanc.type} {sanc.agency ? `— ${sanc.agency}` : ''}
+                      </div>
+                    ))}
+                    {(validationData.legalIssues.restrictions || []).map((rest: any, idx: number) => (
+                      <div
+                        key={`rest-${idx}`}
+                        className="p-3 rounded-lg border border-amber-500/30 bg-amber-500/5 text-xs text-foreground"
+                      >
+                        {rest.type} {rest.agency ? `— ${rest.agency}` : ''}
+                      </div>
+                    ))}
                   </CardContent>
                 </Card>
               )}
@@ -604,7 +926,7 @@ export default function ValidationDetail() {
                     const hasMoreInfo =
                       (current.cpfCnpj && !exists.cpfCnpj) ||
                       (current.sharePercentage > 0 && !exists.sharePercentage) ||
-                      (/\\d/.test(current.qualification || '') && !/\\d/.test(exists.qualification || ''));
+                      (/\d/.test(current.qualification || '') && !/\d/.test(exists.qualification || ''));
 
                     if (hasMoreInfo) {
                       acc[existingIndex] = current;
@@ -683,37 +1005,40 @@ export default function ValidationDetail() {
               })()}
 
               {/* Analysis Details */}
-              {analysis && (
-                <Card data-testid="card-analysis-details">
-                  <CardHeader>
-                    <CardTitle>Detalhes da Análise</CardTitle>
-                  </CardHeader>
-                  <CardContent className="space-y-4">
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <div>
-                        <label className="text-sm font-medium text-muted-foreground">Fonte dos Dados</label>
-                        <p className="text-foreground">{analysis.dataSource || validationData.dataSource || 'N/A'}</p>
+              {(analysis || validationData) && (() => {
+                const rawMs = Number(analysis?.processingTime || validationData?.processingTime || 0);
+                const formattedDuration =
+                  rawMs >= 1000 ? `${(rawMs / 1000).toFixed(1)}s` : rawMs > 0 ? `${rawMs}ms` : 'N/A';
+                return (
+                  <Card data-testid="card-analysis-details">
+                    <CardHeader>
+                      <CardTitle>Detalhes da Análise</CardTitle>
+                    </CardHeader>
+                    <CardContent className="space-y-4">
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div>
+                          <label className="text-sm font-medium text-muted-foreground">Fonte dos Dados</label>
+                          <p className="text-foreground">{analysis?.dataSource || validationData?.dataSource || 'N/A'}</p>
+                        </div>
+                        <div>
+                          <label className="text-sm font-medium text-muted-foreground">Tempo de Processamento</label>
+                          <p className="text-foreground">{formattedDuration}</p>
+                        </div>
+                        <div>
+                          <label className="text-sm font-medium text-muted-foreground">Tipo de Análise</label>
+                          <p className="text-foreground">
+                            {isQuickAnalysisType ? 'Rápida (Cadastral)' : 'Completa (Todas as Fontes)'}
+                          </p>
+                        </div>
+                        <div>
+                          <label className="text-sm font-medium text-muted-foreground">Data da Análise</label>
+                          <p className="text-foreground">{formatDate(validationData?.createdAt)}</p>
+                        </div>
                       </div>
-                      <div>
-                        <label className="text-sm font-medium text-muted-foreground">Tempo de Processamento</label>
-                        <p className="text-foreground">
-                          {analysis.processingTime || validationData.processingTime ? `${analysis.processingTime || validationData.processingTime}ms` : 'N/A'}
-                        </p>
-                      </div>
-                      <div>
-                        <label className="text-sm font-medium text-muted-foreground">Custo da Consulta</label>
-                        <p className="text-foreground">
-                          {analysis.apiCost || validationData.apiCost ? `R$ ${Number(analysis.apiCost || validationData.apiCost).toFixed(4)}` : 'N/A'}
-                        </p>
-                      </div>
-                      <div>
-                        <label className="text-sm font-medium text-muted-foreground">Data da Análise</label>
-                        <p className="text-foreground">{formatDate(validationData.createdAt)}</p>
-                      </div>
-                    </div>
-                  </CardContent>
-                </Card>
-              )}
+                    </CardContent>
+                  </Card>
+                );
+              })()}
             </>
           )}
         </div>
@@ -738,6 +1063,7 @@ export default function ValidationDetail() {
                   style={{ width: `${validationData.score}%` }}
                 />
               </div>
+              <Coverage assessment={validationData.cadastralStatus?.assessment} />
               <StatusBadge status={validationData.status} size="lg" />
             </CardContent>
           </Card>

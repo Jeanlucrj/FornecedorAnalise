@@ -67,6 +67,7 @@ class ReportService {
           const approved = records.filter(r => r.validation.status === 'approved').length;
           const attention = records.filter(r => r.validation.status === 'attention').length;
           const rejected = records.filter(r => r.validation.status === 'rejected').length;
+          const incomplete = records.filter(r => r.validation.status === 'inconclusive').length;
           const avgScore = total > 0
             ? Math.round(records.reduce((s, r) => s + r.validation.score, 0) / total)
             : 0;
@@ -75,7 +76,7 @@ class ReportService {
           const statItems = [
             { label: 'Total', value: total.toString(), color: '#FFFFFF' },
             { label: 'Aprovados', value: approved.toString(), color: '#22c55e' },
-            { label: 'Atenção', value: attention.toString(), color: '#f59e0b' },
+            { label: 'Atenção / Inconclusivas', value: (attention + incomplete).toString(), color: '#f59e0b' },
             { label: 'Reprovados', value: rejected.toString(), color: '#ef4444' },
             { label: 'Score Médio', value: avgScore.toString(), color: '#60a5fa' },
           ];
@@ -154,7 +155,29 @@ class ReportService {
     this.addTableRow(doc, 'Data de Abertura:', supplier?.openingDate ? new Date(supplier.openingDate).toLocaleDateString('pt-BR') : 'N/A');
     this.addTableRow(doc, 'Porte:', supplier?.companySize || 'N/A');
     this.addTableRow(doc, 'CNAE Principal:', `${supplier?.cnaeCode || ''} - ${supplier?.cnaeDescription || ''}`);
+    const coverage = (validation.cadastralStatus as any)?.assessment?.coverage;
+    if (coverage != null) this.addTableRow(doc, 'Cobertura ponderada:', coverage + '%');
     this.addTableRow(doc, 'Capital Social:', supplier?.shareCapital ? `R$ ${Number(supplier.shareCapital).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}` : 'R$ 0,00');
+
+    const cadStatus = (validation.cadastralStatus as any) || null;
+    if (cadStatus?.simplesNacional && !cadStatus.simplesNacional.unverified) {
+      const simplesText = cadStatus.simplesNacional.optanteMei
+        ? 'Optante (MEI)'
+        : cadStatus.simplesNacional.optanteSimples
+          ? 'Optante pelo Simples Nacional'
+          : 'Não optante';
+      this.addTableRow(doc, 'Simples Nacional:', simplesText);
+    }
+    if (cadStatus?.sintegra) {
+      const sin = cadStatus.sintegra;
+      const sinText =
+        sin.status === 'found'
+          ? `${sin.inscricaoEstadual || 'Habilitada'}${sin.situacaoCadastral ? ` (${sin.situacaoCadastral})` : ''}`
+          : sin.status === 'not_registered'
+            ? 'Sem IE / Não contribuinte'
+            : 'Não verificada';
+      this.addTableRow(doc, `SINTEGRA / IE${sin.uf ? ` (${sin.uf})` : ''}:`, sinText);
+    }
 
     // 2. Estrutura Societária (deduplicated by name)
     const uniquePartners = partners
@@ -188,10 +211,34 @@ class ReportService {
     doc.moveDown(0.2);
     if (validation.financialHealth) {
       const fh = validation.financialHealth as any;
-      this.addTableRow(doc, 'Score de Crédito Estimado:', fh.serasaScore?.toString() || 'Pendente');
-      this.addTableRow(doc, 'Pendências Financeiras:', fh.protests?.length > 0 ? `${fh.protests.length} Registro(s)` : 'Nenhuma');
-      this.addTableRow(doc, 'Ocorrências de Falência:', fh.bankruptcies?.length > 0 ? `${fh.bankruptcies.length} Registro(s)` : 'Nenhuma');
-      this.addTableRow(doc, 'Recuperação Judicial:', fh.judicialRecovery ? 'Identificado' : 'Não Consta');
+      if (fh.pgfnDebtors) {
+        const pgfnText = fh.pgfnDebtors.unverified
+          ? 'Não verificada'
+          : fh.pgfnDebtors.hasDebts
+            ? fh.pgfnDebtors.totalDebtFormatted || 'Consta débito inscrito'
+            : 'Nada consta';
+        this.addTableRow(doc, 'Dívida Ativa Federal (PGFN):', pgfnText);
+      }
+
+      if (validation.certificates && (validation.certificates as any).labor?.processCount != null)
+        this.addTableRow(doc, 'Processos na CNDT:', String((validation.certificates as any).labor.processCount));
+      this.addTableRow(doc, 'Protestos:', fh.protestsVerified ? String(fh.protests?.length ?? 0) : 'Não verificado');
+      const bankruptciesList = Array.isArray(fh.bankruptcies) ? fh.bankruptcies : [];
+      const isBankrupt = Boolean(fh.isBankrupt || bankruptciesList.length > 0);
+      const bankruptcyText = isBankrupt
+        ? `CONSTA (${bankruptciesList[0]?.description || 'Falência/Liquidação detectada'})`
+        : fh.bankruptciesVerified
+          ? 'Sem registro na fonte consultada'
+          : 'Não verificado';
+      this.addTableRow(doc, 'Ocorrências de Falência:', bankruptcyText);
+
+      const rjText = fh.judicialRecovery
+        ? `SIM (${fh.judicialRecoveryDetails || 'Identificado em fonte oficial'})`
+        : fh.judicialRecoveryVerified ? 'Sem registro na fonte consultada'
+          : fh.judicialRecoveryState === 'indication' ? 'Indício sem confirmação de vigência'
+          : fh.judicialRecoveryState === 'conflicting' ? 'Fontes divergentes'
+          : fh.judicialRecoveryState === 'closure_indicated' ? 'Indicação de encerramento' : 'Não verificado';
+      this.addTableRow(doc, 'Recuperação Judicial:', rjText);
     } else {
       doc.fontSize(10).fillColor('#6B7280').text('Dados financeiros não disponíveis no momento.');
     }
@@ -202,16 +249,44 @@ class ReportService {
     doc.moveDown(0.2);
     if (validation.certificates) {
       const certs = validation.certificates as any;
+      const translateStatus = (status: string) => {
+        switch (status) {
+          case 'valid':
+            return 'Válida';
+          case 'expiring':
+            return 'Vencendo';
+          case 'expired':
+            return 'Vencida';
+          case 'invalid':
+            return 'Inválida';
+          default:
+            return 'Não Verificada';
+        }
+      };
       const formatCert = (c: any) => {
-        if (!c) return 'Pendente';
-        const status = c.status === 'valid' ? 'Regular' : c.status;
-        return `${status} (Validade: ${c.expiryDate ? new Date(c.expiryDate).toLocaleDateString('pt-BR') : 'N/A'})`;
+        if (!c) return 'Não Verificada';
+        const statusPt = c.status === 'invalid' ? 'Com pendência' : translateStatus(c.status);
+        const expiryPart =
+          c.status !== 'unverified' && c.expiryDate
+            ? ` (Validade: ${new Date(c.expiryDate).toLocaleDateString('pt-BR')})`
+            : '';
+        const noteOrIssue =
+          c.status === 'invalid' || c.status === 'expired'
+            ? c.issue
+            : c.note || (c.status === 'unverified' ? c.issue : '');
+        const trimmedNote = noteOrIssue
+          ? String(noteOrIssue).length > 120
+            ? `${String(noteOrIssue).slice(0, 117).trim()}...`
+            : String(noteOrIssue)
+          : '';
+        return `${statusPt}${expiryPart}${trimmedNote ? ` — ${trimmedNote}` : ''}`;
       };
 
       this.addTableRow(doc, 'Tributos Federais:', formatCert(certs.federal));
       this.addTableRow(doc, 'Tributos Estaduais:', formatCert(certs.state));
       this.addTableRow(doc, 'Tributos Municipais:', formatCert(certs.municipal));
       this.addTableRow(doc, 'Débitos Trabalhistas (CNDT):', formatCert(certs.labor));
+      this.addTableRow(doc, 'FGTS / CRF (Caixa):', formatCert(certs.fgts));
     }
 
     // 6. Análise de Risco
@@ -222,8 +297,9 @@ class ReportService {
 
     if (riskData) {
       // Score + Level row
-      const scoreLabel = `Score de Compliance: ${riskData.complianceScore ?? 'N/A'}/100`;
-      const riskLevel = riskData.riskLevel || 'N/A';
+      const verifiedChecks = ['ceis','cnep','workSlavery'].every(k => riskData.evidence?.[k]?.verified);
+      const scoreLabel = !verifiedChecks ? 'Compliance inconclusivo' : `Score de Compliance: ${riskData.complianceScore ?? 'N/A'}/100`;
+      const riskLevel = !verifiedChecks ? 'Inconclusivo' : riskData.riskLevel || 'N/A';
       if (doc.y > 720) doc.addPage();
       const riskY = doc.y;
       doc.rect(65, riskY, 480, 20).fill('#F3F4F6');
@@ -235,19 +311,47 @@ class ReportService {
 
       // Compliance checks
       const checks = (riskData.complianceChecks as any) || {};
-      const checkItems = [
-        { label: 'CEIS (Inidôneas/Suspensas)', value: checks.ceis ? '⚠ ENCONTRADO' : 'Limpo', bad: !!checks.ceis },
-        { label: 'CNEP (Empresas Punidas)', value: checks.cnep ? '⚠ ENCONTRADO' : 'Limpo', bad: !!checks.cnep },
-        { label: 'Lista de Sanções (CGU)', value: checks.sanctionList ? '⚠ ENCONTRADO' : 'Limpo', bad: !!checks.sanctionList },
-        { label: 'Trabalho Escravo (MTE)', value: checks.workSlavery ? '⚠ ENCONTRADO' : 'Limpo', bad: !!checks.workSlavery },
-        { label: 'Pessoa Politicamente Exposta', value: checks.pep ? 'SIM' : 'Não', bad: !!checks.pep },
+      const fhRisk = (validation.financialHealth as any) || null;
+      const ibamaStatus = riskData.esg?.ibama?.status;
+      const ibamaText =
+        ibamaStatus === 'regular'
+          ? 'Regular'
+          : ibamaStatus === 'irregular'
+            ? '⚠ IRREGULAR'
+            : ibamaStatus === 'not_applicable' || ibamaStatus === 'not_registered'
+              ? 'Sem registro confirmado'
+              : 'Não verificado';
+
+      const checkItems: Array<{ label: string; value: string; bad: boolean }> = [
+        { label: 'CEIS (Inidôneas/Suspensas)', value: checks.ceis ? '⚠ ENCONTRADO' : riskData.evidence?.ceis?.verified ? 'Sem registro' : 'Não verificado', bad: !!checks.ceis },
+        { label: 'CNEP (Empresas Punidas)', value: checks.cnep ? '⚠ ENCONTRADO' : riskData.evidence?.cnep?.verified ? 'Sem registro' : 'Não verificado', bad: !!checks.cnep },
+        { label: 'Trabalho Escravo (MTE)', value: checks.workSlavery ? '⚠ ENCONTRADO' : riskData.evidence?.workSlavery?.verified ? 'Sem registro' : 'Não verificado', bad: !!checks.workSlavery },
       ];
+      if (fhRisk?.pgfnDebtors) {
+        checkItems.push({
+          label: 'Dívida Ativa Federal (PGFN)',
+          value: fhRisk.pgfnDebtors.unverified
+            ? 'Não verificada'
+            : fhRisk.pgfnDebtors.hasDebts
+              ? `⚠ CONSTA (${fhRisk.pgfnDebtors.totalDebtFormatted || 'Débito'})`
+              : 'Nada consta',
+          bad: Boolean(!fhRisk.pgfnDebtors.unverified && fhRisk.pgfnDebtors.hasDebts),
+        });
+      }
+      if (riskData.esg?.ibama) {
+        checkItems.push({
+          label: 'IBAMA (Ambiental / ESG)',
+          value: ibamaText,
+          bad: ibamaStatus === 'irregular',
+        });
+      }
+
       checkItems.forEach(item => {
         if (doc.y > 720) doc.addPage();
         const cy = doc.y;
-        doc.fillColor('#6B7280').fontSize(9).font('Helvetica').text(item.label, 65, cy, { width: 300 });
+        doc.fillColor('#6B7280').fontSize(9).font('Helvetica').text(item.label, 65, cy, { width: 260 });
         doc.fillColor(item.bad ? '#ef4444' : '#22c55e').fontSize(9).font('Helvetica-Bold')
-          .text(item.value, 370, cy, { width: 175, align: 'right' });
+          .text(item.value, 330, cy, { width: 215, align: 'right' });
         doc.y = cy + 14;
       });
 
@@ -259,9 +363,12 @@ class ReportService {
         doc.fillColor('#111827').fontSize(9).font('Helvetica-Bold').text('Fatores de Risco Identificados:', 65);
         doc.moveDown(0.2);
         factors.forEach((f: string) => {
-          if (doc.y > 720) doc.addPage();
-          doc.fillColor('#92400e').fontSize(9).font('Helvetica').text(`• ${f}`, 75, doc.y, { width: 460 });
-          doc.y = doc.y + 13;
+          const lineText = `• ${f}`;
+          doc.fontSize(9).font('Helvetica');
+          const h = doc.heightOfString(lineText, { width: 460 });
+          if (doc.y + h > 730) doc.addPage();
+          doc.fillColor('#92400e').text(lineText, 75, doc.y, { width: 460 });
+          doc.y = doc.y + 4;
         });
       }
 
@@ -273,9 +380,12 @@ class ReportService {
         doc.fillColor('#111827').fontSize(9).font('Helvetica-Bold').text('Recomendações:', 65);
         doc.moveDown(0.2);
         recs.forEach((r: string) => {
-          if (doc.y > 720) doc.addPage();
-          doc.fillColor('#1d4ed8').fontSize(9).font('Helvetica').text(`• ${r}`, 75, doc.y, { width: 460 });
-          doc.y = doc.y + 13;
+          const lineText = `• ${r}`;
+          doc.fontSize(9).font('Helvetica');
+          const h = doc.heightOfString(lineText, { width: 460 });
+          if (doc.y + h > 730) doc.addPage();
+          doc.fillColor('#1d4ed8').text(lineText, 75, doc.y, { width: 460 });
+          doc.y = doc.y + 4;
         });
       }
 
@@ -483,6 +593,8 @@ class ReportService {
   private getStatusText(status: string): string {
     const statusMap: { [key: string]: string } = {
       'approved': 'APROVADO',
+      'inconclusive': 'INCONCLUSIVA',
+      'rejected': 'REPROVADO',
       'attention': 'ATENÇÃO',
       'critical': 'CRÍTICO',
     };
@@ -497,9 +609,9 @@ class ReportService {
             <h2>Saúde Financeira</h2>
             <table>
                 <tr><th>Score Serasa</th><td>${financialHealth.serasaScore || 'N/A'}</td></tr>
-                <tr><th>Protestos</th><td>${financialHealth.protests?.length || 0}</td></tr>
-                <tr><th>Falências</th><td>${financialHealth.bankruptcies?.length || 0}</td></tr>
-                <tr><th>Recuperação Judicial</th><td>${financialHealth.judicialRecovery ? 'Sim' : 'Não'}</td></tr>
+                <tr><th>Protestos</th><td>${financialHealth.protestsVerified ? financialHealth.protests?.length : 'Não verificado'}</td></tr>
+                <tr><th>Falências</th><td>${financialHealth.bankruptciesVerified ? financialHealth.bankruptcies?.length : 'Não verificado'}</td></tr>
+                <tr><th>Recuperação Judicial</th><td>${financialHealth.judicialRecovery ? 'Sim' : financialHealth.judicialRecoveryVerified ? 'Sem registro' : 'Não verificado'}</td></tr>
             </table>
         </div>
     `;
@@ -513,10 +625,10 @@ class ReportService {
             <h2>Regularidade Fiscal</h2>
             <table>
                 <tr><th>Certificado</th><th>Status</th><th>Validade</th></tr>
-                <tr><td>Federal</td><td>${certificates.federal?.status || 'N/A'}</td><td>${certificates.federal?.expiryDate ? new Date(certificates.federal.expiryDate).toLocaleDateString('pt-BR') : 'N/A'}</td></tr>
-                <tr><td>Estadual</td><td>${certificates.state?.status || 'N/A'}</td><td>${certificates.state?.expiryDate ? new Date(certificates.state.expiryDate).toLocaleDateString('pt-BR') : 'N/A'}</td></tr>
-                <tr><td>Municipal</td><td>${certificates.municipal?.status || 'N/A'}</td><td>${certificates.municipal?.expiryDate ? new Date(certificates.municipal.expiryDate).toLocaleDateString('pt-BR') : 'N/A'}</td></tr>
-                <tr><td>Trabalhista</td><td>${certificates.labor?.status || 'N/A'}</td><td>${certificates.labor?.expiryDate ? new Date(certificates.labor.expiryDate).toLocaleDateString('pt-BR') : 'N/A'}</td></tr>
+                <tr><td>Federal</td><td>${certificates.federal?.status || 'N/A'}</td><td>${certificates.federal?.status !== 'unverified' && certificates.federal?.expiryDate ? new Date(certificates.federal.expiryDate).toLocaleDateString('pt-BR') : 'N/A'}</td></tr>
+                <tr><td>Estadual</td><td>${certificates.state?.status || 'N/A'}</td><td>${certificates.state?.status !== 'unverified' && certificates.state?.expiryDate ? new Date(certificates.state.expiryDate).toLocaleDateString('pt-BR') : 'N/A'}</td></tr>
+                <tr><td>Municipal</td><td>${certificates.municipal?.status || 'N/A'}</td><td>${certificates.municipal?.status !== 'unverified' && certificates.municipal?.expiryDate ? new Date(certificates.municipal.expiryDate).toLocaleDateString('pt-BR') : 'N/A'}</td></tr>
+                <tr><td>Trabalhista</td><td>${certificates.labor?.status || 'N/A'}</td><td>${certificates.labor?.status !== 'unverified' && certificates.labor?.expiryDate ? new Date(certificates.labor.expiryDate).toLocaleDateString('pt-BR') : 'N/A'}</td></tr>
             </table>
         </div>
     `;
@@ -529,9 +641,9 @@ class ReportService {
         <div class="section">
             <h2>Questões Legais</h2>
             <table>
-                <tr><th>Processos Judiciais</th><td>${legalIssues.processes?.length || 0}</td></tr>
-                <tr><th>Sanções</th><td>${legalIssues.sanctions?.length || 0}</td></tr>
-                <tr><th>Restrições</th><td>${legalIssues.restrictions?.length || 0}</td></tr>
+                <tr><th>Processos Judiciais</th><td>${legalIssues.processes?.length || 'Sem confirmação'}</td></tr>
+                <tr><th>Sanções</th><td>${legalIssues.sanctions?.length || 'Sem confirmação'}</td></tr>
+                <tr><th>Restrições</th><td>${legalIssues.restrictions?.length || 'Sem confirmação'}</td></tr>
             </table>
         </div>
     `;

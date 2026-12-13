@@ -9,6 +9,11 @@ import pg from "pg";
 
 const scryptAsync = promisify(scrypt);
 
+export function sanitizeUser<T extends { password?: unknown }>(user: T): Omit<T, "password"> {
+    const { password: _password, ...safeUser } = user;
+    return safeUser;
+}
+
 async function hashPassword(password: string) {
     const salt = randomBytes(16).toString("hex");
     const buf = (await scryptAsync(password, salt, 64)) as Buffer;
@@ -115,7 +120,7 @@ export async function setupAuth(app: Express) {
             });
 
             req.session.userId = user.id;
-            res.status(201).json(user);
+            res.status(201).json(sanitizeUser(user));
         } catch (error) {
             console.error("Erro no registro:", error);
             res.status(500).json({ message: "Erro ao criar conta" });
@@ -159,7 +164,7 @@ export async function setupAuth(app: Express) {
                 });
             });
 
-            res.json(user);
+            res.json(sanitizeUser(user));
         } catch (error: any) {
             console.error("❌ Login error:", error);
             console.error("Error stack:", error.stack);
@@ -189,7 +194,7 @@ export async function setupAuth(app: Express) {
             return res.status(401).json({ message: "Usuário não encontrado" });
         }
 
-        res.json(user);
+        res.json(sanitizeUser(user));
     });
 }
 

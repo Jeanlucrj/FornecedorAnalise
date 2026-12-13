@@ -168,6 +168,98 @@ export const activityLogs = pgTable("activity_logs", {
   index("IDX_activity_logs_created_at").on(table.createdAt),
 ]);
 
+// Public API Keys table
+export const apiKeys = pgTable("api_keys", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  userId: varchar("user_id").notNull().references(() => users.id),
+  name: varchar("name").notNull(),
+  keyPrefix: varchar("key_prefix").notNull(),
+  keyHash: varchar("key_hash").notNull().unique(),
+  scopes: jsonb("scopes").$type<string[]>().default(sql`'["validate","read"]'::jsonb`),
+  isActive: boolean("is_active").default(true),
+  lastUsedAt: timestamp("last_used_at"),
+  expiresAt: timestamp("expires_at"),
+  createdAt: timestamp("created_at").defaultNow(),
+}, (table) => [
+  index("IDX_api_keys_user_id").on(table.userId),
+  index("IDX_api_keys_key_hash").on(table.keyHash),
+]);
+
+// Outbound Webhooks table
+export const webhookEndpoints = pgTable("webhook_endpoints", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  userId: varchar("user_id").notNull().references(() => users.id),
+  name: varchar("name").notNull(),
+  url: text("url").notNull(),
+  signingSecret: text("signing_secret").notNull(),
+  events: jsonb("events").$type<string[]>().default(sql`'["validation.completed","supplier.risk_alert"]'::jsonb`),
+  payloadFormat: varchar("payload_format").default("standard"), // standard, sap_ariba, totvs_protheus, sankhya
+  isActive: boolean("is_active").default(true),
+  lastTriggeredAt: timestamp("last_triggered_at"),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+// Outbound Webhook Delivery Logs
+export const webhookDeliveries = pgTable("webhook_deliveries", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  webhookId: varchar("webhook_id").notNull().references(() => webhookEndpoints.id, { onDelete: "cascade" }),
+  userId: varchar("user_id").notNull().references(() => users.id),
+  event: varchar("event").notNull(),
+  payload: jsonb("payload"),
+  status: varchar("status").notNull(), // success, failed
+  httpStatus: integer("http_status"),
+  responseBody: text("response_body"),
+  errorMessage: text("error_message"),
+  durationMs: integer("duration_ms"),
+  createdAt: timestamp("created_at").defaultNow(),
+}, (table) => [
+  index("IDX_webhook_deliveries_webhook_id").on(table.webhookId),
+  index("IDX_webhook_deliveries_user_id").on(table.userId),
+]);
+
+// ERP Native Connectors (SAP Ariba, TOTVS Protheus, Sankhya)
+export const erpIntegrations = pgTable("erp_integrations", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  userId: varchar("user_id").notNull().references(() => users.id),
+  provider: varchar("provider").notNull(), // sap_ariba, totvs_protheus, sankhya
+  name: varchar("name").notNull(),
+  baseUrl: text("base_url").notNull(),
+  endpointPath: text("endpoint_path"),
+  authType: varchar("auth_type").notNull(), // oauth2, basic, bearer, sankhya_gateway
+  config: jsonb("config"), // realm, tenantId, username, appKey, oauthUrl, fieldMapping, etc.
+  encryptedSecrets: text("encrypted_secrets"), // AES-256-GCM JSON
+  autoSync: boolean("auto_sync").default(false),
+  autoBlockCritical: boolean("auto_block_critical").default(false),
+  isActive: boolean("is_active").default(true),
+  lastSyncAt: timestamp("last_sync_at"),
+  lastStatus: varchar("last_status"),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+}, (table) => [
+  index("IDX_erp_integrations_user_id").on(table.userId),
+]);
+
+// ERP Push Sync Logs
+export const erpSyncLogs = pgTable("erp_sync_logs", {
+  id: varchar("id").primaryKey().default(sql`gen_random_uuid()`),
+  integrationId: varchar("integration_id").notNull().references(() => erpIntegrations.id, { onDelete: "cascade" }),
+  userId: varchar("user_id").notNull().references(() => users.id),
+  validationId: varchar("validation_id").references(() => validations.id),
+  supplierId: varchar("supplier_id").references(() => suppliers.id),
+  provider: varchar("provider").notNull(),
+  status: varchar("status").notNull(), // success, failed
+  httpStatus: integer("http_status"),
+  requestPayload: jsonb("request_payload"),
+  responseBody: text("response_body"),
+  errorMessage: text("error_message"),
+  durationMs: integer("duration_ms"),
+  createdAt: timestamp("created_at").defaultNow(),
+}, (table) => [
+  index("IDX_erp_sync_logs_integration_id").on(table.integrationId),
+  index("IDX_erp_sync_logs_user_id").on(table.userId),
+]);
+
 // Export schemas for validation
 export const insertUserSchema = createInsertSchema(users).omit({
   id: true,
@@ -208,6 +300,37 @@ export const insertActivityLogSchema = createInsertSchema(activityLogs).omit({
   createdAt: true,
 });
 
+export const insertApiKeySchema = createInsertSchema(apiKeys).omit({
+  id: true,
+  lastUsedAt: true,
+  createdAt: true,
+});
+
+export const insertWebhookEndpointSchema = createInsertSchema(webhookEndpoints).omit({
+  id: true,
+  lastTriggeredAt: true,
+  createdAt: true,
+  updatedAt: true,
+});
+
+export const insertWebhookDeliverySchema = createInsertSchema(webhookDeliveries).omit({
+  id: true,
+  createdAt: true,
+});
+
+export const insertErpIntegrationSchema = createInsertSchema(erpIntegrations).omit({
+  id: true,
+  lastSyncAt: true,
+  lastStatus: true,
+  createdAt: true,
+  updatedAt: true,
+});
+
+export const insertErpSyncLogSchema = createInsertSchema(erpSyncLogs).omit({
+  id: true,
+  createdAt: true,
+});
+
 // Types
 export type UpsertUser = z.infer<typeof insertUserSchema>;
 export type User = typeof users.$inferSelect;
@@ -223,3 +346,13 @@ export type InsertAdmin = z.infer<typeof insertAdminSchema>;
 export type Admin = typeof admins.$inferSelect;
 export type InsertActivityLog = z.infer<typeof insertActivityLogSchema>;
 export type ActivityLog = typeof activityLogs.$inferSelect;
+export type InsertApiKey = z.infer<typeof insertApiKeySchema>;
+export type ApiKey = typeof apiKeys.$inferSelect;
+export type InsertWebhookEndpoint = z.infer<typeof insertWebhookEndpointSchema>;
+export type WebhookEndpoint = typeof webhookEndpoints.$inferSelect;
+export type InsertWebhookDelivery = z.infer<typeof insertWebhookDeliverySchema>;
+export type WebhookDelivery = typeof webhookDeliveries.$inferSelect;
+export type InsertErpIntegration = z.infer<typeof insertErpIntegrationSchema>;
+export type ErpIntegration = typeof erpIntegrations.$inferSelect;
+export type InsertErpSyncLog = z.infer<typeof insertErpSyncLogSchema>;
+export type ErpSyncLog = typeof erpSyncLogs.$inferSelect;

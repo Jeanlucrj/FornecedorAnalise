@@ -1,7 +1,7 @@
 import { cn } from "@/lib/utils";
 
 interface StatusBadgeProps {
-  status: 'approved' | 'attention' | 'critical';
+  status: 'approved' | 'attention' | 'critical' | 'neutral' | 'inconclusive' | 'rejected';
   size?: 'sm' | 'md' | 'lg';
   text?: string;
   className?: string;
@@ -18,6 +18,10 @@ export function StatusBadge({ status, size = 'md', text, className }: StatusBadg
         return 'ATENÇÃO';
       case 'critical':
         return 'CRÍTICO';
+      case 'inconclusive': return 'INCONCLUSIVA';
+      case 'rejected': return 'REPROVADO';
+      case 'neutral':
+        return 'INFORMATIVO';
       default:
         return status.toUpperCase();
     }
@@ -29,6 +33,7 @@ export function StatusBadge({ status, size = 'md', text, className }: StatusBadg
         return 'bg-success/10 text-success border-success/20';
       case 'attention':
         return 'bg-warning/10 text-warning border-warning/20';
+      case 'rejected':
       case 'critical':
         return 'bg-destructive/10 text-destructive border-destructive/20';
       default:

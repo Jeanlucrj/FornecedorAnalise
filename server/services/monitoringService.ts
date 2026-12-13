@@ -81,11 +81,13 @@ export class MonitoringService {
       const { users } = await import("../../shared/schema.js");
       const { eq, and, or } = await import("drizzle-orm");
       
-      // Buscar usuários com auto-refresh ativado E plano pro ou superior
+      // Buscar usuários com auto-refresh ativado E plano pago
       const allUsers = await db.select().from(users).where(
         and(
           eq(users.autoRefreshEnabled, true),
           or(
+            eq(users.plan, 'basic'),
+            eq(users.plan, 'professional'),
             eq(users.plan, 'pro'),
             eq(users.plan, 'enterprise')
           )
@@ -209,13 +211,17 @@ export class MonitoringService {
 
       // Re-validar o fornecedor com dados atuais
       const freshData = await cnpjService.getSupplierData(supplier.cnpj);
-      const analysis = await cnpjService.getComprehensiveAnalysis(supplier.cnpj);
-      const newScore = scoringService.calculateRiskScore(supplier, analysis);
+      const analysis = await cnpjService.getComprehensiveAnalysis(supplier.cnpj, freshData);
+      const newScore = scoringService.calculateRiskScore(freshData as any, analysis);
 
       // Consumir crédito para validação automática
       await storage.incrementApiUsage(user.id);
 
-      const scoreDifference = Math.abs(newScore - (lastValidation.score || 0));
+      const prior = (lastValidation.cadastralStatus as any)?.assessment;
+      const current = analysis.cadastralStatus?.assessment;
+      const comparable = prior && prior.coverage === current?.coverage &&
+        JSON.stringify(prior.pending) === JSON.stringify(current?.pending);
+      const scoreDifference = comparable ? Math.abs(newScore - (lastValidation.score || 0)) : 0;
       const significantChange = scoreDifference >= 10; // Mudança de 10 pontos ou mais
 
       // Verificar mudanças no status cadastral
@@ -231,7 +237,7 @@ export class MonitoringService {
         });
 
         // Opcional: Criar uma nova validação automática
-        await this.createAutomaticValidation(user.id, supplier, freshData, newScore);
+        await this.createAutomaticValidation(user.id, supplier, { ...freshData, ...analysis }, newScore);
       }
 
     } catch (error) {
@@ -300,7 +306,7 @@ export class MonitoringService {
       });
 
       // Criar nova validação
-      const status = newScore >= 80 ? 'approved' : newScore >= 50 ? 'attention' : 'rejected';
+      const status = scoringService.classification(newScore, freshData);
       
       await storage.createValidation({
         userId,
@@ -340,7 +346,7 @@ export class MonitoringService {
   static getStatus() {
     return {
       isRunning: this.isRunning,
-      nextCheck: this.intervalId ? 'Every 24 hours' : 'Stopped'
+      nextCheck: this.intervalId ? 'Every 6 hours' : 'Stopped'
     };
   }
 }

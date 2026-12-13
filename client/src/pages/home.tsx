@@ -80,22 +80,6 @@ export default function Home() {
                 <h3 className="text-lg font-semibold text-foreground mb-4">Ações Rápidas</h3>
                 <div className="space-y-3">
                   <button
-                    onClick={() => handleNavigate("/validate")}
-                    className="w-full flex items-center space-x-3 p-3 bg-muted hover:bg-muted/80 rounded-lg text-left transition-colors"
-                    data-testid="button-bulk-validation"
-                  >
-                    <div className="w-10 h-10 bg-primary/10 rounded-lg flex items-center justify-center">
-                      <svg className="w-5 h-5 text-primary" fill="currentColor" viewBox="0 0 20 20">
-                        <path fillRule="evenodd" d="M3 17a1 1 0 011-1h12a1 1 0 110 2H4a1 1 0 01-1-1zM6.293 6.707a1 1 0 010-1.414l3-3a1 1 0 011.414 0l3 3a1 1 0 01-1.414 1.414L11 5.414V13a1 1 0 11-2 0V5.414L7.707 6.707a1 1 0 01-1.414 0z" clipRule="evenodd" />
-                      </svg>
-                    </div>
-                    <div>
-                      <p className="font-medium text-foreground">Validação em Lote</p>
-                      <p className="text-xs text-muted-foreground">Upload de planilha</p>
-                    </div>
-                  </button>
-
-                  <button
                     onClick={() => handleNavigate("/reports")}
                     className="w-full flex items-center space-x-3 p-3 bg-muted hover:bg-muted/80 rounded-lg text-left transition-colors"
                     data-testid="button-export-reports"

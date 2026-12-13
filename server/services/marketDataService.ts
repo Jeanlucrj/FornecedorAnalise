@@ -1,6 +1,5 @@
 import axios from 'axios';
-import https from 'https';
-import fs from 'fs';
+import https from 'node:https';
 
 export interface MarketData {
     ticker?: string;
@@ -14,6 +13,42 @@ export interface MarketData {
 const httpsAgent = new https.Agent({
     rejectUnauthorized: false,
 });
+
+const BROWSER_HEADERS = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+    'Accept': 'application/json, text/plain, */*',
+    'Accept-Language': 'pt-BR,pt;q=0.9',
+    'Referer': 'https://www.b3.com.br/',
+};
+
+const MARKET_CACHE_TTL_MS = 15 * 60 * 1000;
+const SHARES_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+
+const MAJOR_COMPANIES: Record<string, string> = {
+    '33000167000101': 'PETR4',
+    '33592510000154': 'VALE3',
+    '60701190000104': 'ITUB4',
+    '00000000000191': 'BBAS3',
+    '84429695000111': 'WEGE3',
+    '07526557000100': 'ABEV3',
+    '00776574000156': 'AMER3',
+    '02558157000162': 'VIVT3',
+    '07663140002302': 'CTNM4',
+    '76535764000143': 'OIBR3',
+    '02351877000152': 'LWSA3',
+    '60108714000105': 'BOBR4',
+    '33041260000192': 'MGLU3',
+    '60394079000104': 'BPAN4',
+    '02685483000194': 'GGBR4',
+    '07689002000189': 'EMBR3',
+    '60746948000112': 'BRFS3',
+    '60840055000112': 'RADL3',
+    '47508411000156': 'CIEL3',
+    '45246410000180': 'UGPA3',
+    '61886888000109': 'CSNA3',
+    '50746577000115': 'BEEF3',
+    '16614075000100': 'DIRR3',
+};
 
 function normalizeString(str: string): string {
     return str
@@ -31,7 +66,24 @@ function normalizeString(str: string): string {
 export class MarketDataService {
     private brapiBaseUrl = 'https://brapi.dev/api';
     private hgBrasilBaseUrl = 'https://api.hgbrasil.com/finance';
+    private b3ProxyBaseUrl = 'https://sistemaswebb3-listados.b3.com.br/listedCompaniesProxy/CompanyCall';
     private recentLogs: string[] = [];
+    private tickerCache = new Map<string, { data: MarketData; expiresAt: number }>();
+    private sharesCache = new Map<string, { shares: number; expiresAt: number }>();
+
+    private findMajorCompanyTicker(cleanCnpj: string): string | undefined {
+        if (!cleanCnpj) return undefined;
+        if (MAJOR_COMPANIES[cleanCnpj]) return MAJOR_COMPANIES[cleanCnpj];
+        const root8 = cleanCnpj.slice(0, 8);
+        if (root8.length === 8) {
+            for (const [cnpjKey, ticker] of Object.entries(MAJOR_COMPANIES)) {
+                if (cnpjKey.slice(0, 8) === root8) {
+                    return ticker;
+                }
+            }
+        }
+        return undefined;
+    }
 
     public getRecentLogs() {
         return this.recentLogs;
@@ -54,11 +106,7 @@ export class MarketDataService {
         const logMessage = `[${timestamp}] ${message}\n`;
         this.recentLogs.push(logMessage);
         if (this.recentLogs.length > 100) this.recentLogs.shift();
-
         console.log(message);
-        try {
-            fs.appendFileSync('market_data_debug.log', logMessage);
-        } catch (e) { }
     }
 
     async getMarketData(companyName: string, cnpj: string, legalNature?: string, existingTicker?: string): Promise<MarketData | null> {
@@ -67,32 +115,10 @@ export class MarketDataService {
         this.logDebug(`🔍 CNPJ: ${cnpj}`);
         this.logDebug(`🔍 Legal Nature: ${legalNature}`);
         this.logDebug(`🔍 Existing Ticker: ${existingTicker}`);
-        this.logDebug(`🔑 HG Brasil Key: ${this.hgBrasilKey ? 'Configured' : 'NOT configured'}`);
-        this.logDebug(`🔑 Brapi Token: ${this.brapiToken ? 'Configured (' + this.brapiToken.substring(0, 8) + '...)' : 'NOT configured'}`);
-
-        if (!this.hgBrasilKey && !this.brapiToken) {
-            this.logDebug(`❌ No API keys configured for Market Data. Results will be N/D.`);
-            this.logDebug(`=========================================\n`);
-            return null;
-        }
 
         const cleanCnpj = cnpj.replace(/\D/g, '');
-        this.logDebug(`📊 Clean CNPJ: ${cleanCnpj}`);
+        const isInMapping = Boolean(this.findMajorCompanyTicker(cleanCnpj));
 
-        // Check if CNPJ is in our hardcoded mapping first
-        const majorCompanies: { [key: string]: string } = {
-            '33000167000101': 'PETR4', '33592510000154': 'VALE3', '60701190000104': 'ITUB4',
-            '00776574000156': 'AMER3', '02558157000162': 'VIVT3', '07663140002302': 'CTNM4',
-            '76535764000143': 'OIBR3', '02351877000152': 'LWSA3', '60108714000105': 'BOBR4',
-            '33041260000192': 'MGLU3', '60394079000104': 'BPAN4', '02685483000194': 'GGBR4',
-            '07689002000189': 'EMBR3', // Embraer S.A. (CNPJ correto)
-            '60746948000112': 'BRFS3', '60840055000112': 'RADL3',
-            '47508411000156': 'CIEL3', '45246410000180': 'UGPA3', '61886888000109': 'CSNA3',
-            '50746577000115': 'BEEF3', '16614075000100': 'DIRR3',
-        };
-        const isInMapping = !!majorCompanies[cleanCnpj];
-
-        // More permissive public company check with normalization
         const normName = normalizeString(companyName);
         const normLegalNature = normalizeString(legalNature || '');
 
@@ -100,7 +126,7 @@ export class MarketDataService {
         const isPublicTerm = normLegalNature.includes('ABERTA') ||
             normLegalNature.includes('SOCIEDADE ANONIMA');
 
-        const isPublicCompany = isSA || isPublicTerm || isInMapping || existingTicker;
+        const isPublicCompany = isSA || isPublicTerm || isInMapping || Boolean(existingTicker);
 
         if (!isPublicCompany) {
             this.logDebug(`ℹ️ Not clearly a public company. Name: ${normName}, Legal Nature: ${normLegalNature}`);
@@ -108,25 +134,23 @@ export class MarketDataService {
             return null;
         }
 
-        this.logDebug(`✅ Company qualified for market data search (SA: ${isSA}, Public Term: ${isPublicTerm}, In Mapping: ${isInMapping}, Has Ticker: ${!!existingTicker})`);
+        this.logDebug(`✅ Company qualified for market data search (SA: ${isSA}, Public Term: ${isPublicTerm}, In Mapping: ${isInMapping}, Has Ticker: ${Boolean(existingTicker)})`);
 
         try {
-            // 1. Try to find ticker
             const ticker = existingTicker || await this.findTicker(companyName, cleanCnpj);
             if (!ticker) {
                 this.logDebug(`ℹ️ No ticker found for ${companyName}`);
+                this.logDebug(`=========================================\n`);
                 return null;
             }
 
             this.logDebug(`✅ Ticker found: ${ticker}`);
 
-            // 2. Fetch data from Brapi or HG Brasil
             const data = await this.fetchTickerData(ticker);
             if (data) {
-                this.logDebug(`✅ Market data retrieved successfully!`);
-                this.logDebug(`   Ticker: ${data.ticker}, Price: ${data.price}, Market Cap: ${data.marketCap}`);
+                this.logDebug(`✅ Market data retrieved successfully! Ticker=${data.ticker}, Price=${data.price}, MarketCap=${data.marketCap}, Source=${data.source}`);
             } else {
-                this.logDebug(`⚠️ Failed to fetch ticker data`);
+                this.logDebug(`⚠️ Failed to fetch ticker data for ${ticker}`);
             }
             this.logDebug(`=========================================\n`);
             return data;
@@ -139,76 +163,54 @@ export class MarketDataService {
 
     private async findTicker(name: string, cnpj: string): Promise<string | null> {
         try {
-            // Hardcoded mapping for major Brazilian companies (must match the main mapping)
-            const majorCompanies: { [key: string]: string } = {
-                '33000167000101': 'PETR4', // PETROBRAS
-                '33592510000154': 'VALE3', // VALE
-                '60701190000104': 'ITUB4', // ITAU
-                '00776574000156': 'AMER3', // AMERICANAS
-                '02558157000162': 'VIVT3', // TELEFONICA (VIVO)
-                '07663140002302': 'CTNM4', // COTEMINAS
-                '76535764000143': 'OIBR3', // OI
-                '02351877000152': 'LWSA3', // LOCAWEB
-                '60108714000105': 'BOBR4', // BOMBRIL
-                '33041260000192': 'MGLU3', // MAGAZINE LUIZA
-                '60394079000104': 'BPAN4', // BANCO PAN
-                '02685483000194': 'GGBR4', // GERDAU
-                '07689002000189': 'EMBR3', // EMBRAER (CNPJ CORRETO)
-                '60746948000112': 'BRFS3', // BRF
-                '60840055000112': 'RADL3', // RAIA DROGASIL
-                '47508411000156': 'CIEL3', // CIELO
-                '45246410000180': 'UGPA3', // ULTRAPAR
-                '61886888000109': 'CSNA3', // CSN
-                '50746577000115': 'BEEF3', // MINERVA
-                '16614075000100': 'DIRR3', // DIRECIONAL
-            };
-
-            this.logDebug(`🔍 Checking major companies mapping for CNPJ: ${cnpj}`);
-            if (majorCompanies[cnpj]) {
-                this.logDebug(`✨ Hit major companies mapping: ${majorCompanies[cnpj]}`);
-                return majorCompanies[cnpj];
+            const mappedTicker = this.findMajorCompanyTicker(cnpj);
+            if (mappedTicker) {
+                this.logDebug(`✨ Hit major companies mapping: ${mappedTicker}`);
+                return mappedTicker;
             }
 
-            // Multi-stage search strategy
+            // 1. Official B3 listed-companies lookup by exact CNPJ + company name
+            const b3Ticker = await this.findTickerViaB3(name, cnpj);
+            if (b3Ticker) {
+                this.logDebug(`✨ Official B3 API found ticker: ${b3Ticker}`);
+                return b3Ticker;
+            }
+
+            // 2. Multi-stage search fallback (Brapi -> HG Brasil -> Yahoo Finance)
             const normFullName = normalizeString(name);
             const cleanName = normFullName.replace(/ SA$/g, '').trim();
-
             const words = cleanName.split(' ').filter(term => term.length >= 2);
 
             const searchStrategies = [
-                cleanName,                  // 1. Full clean name
-                words.slice(0, 3).join(' '), // 2. First 3 words
-                words.slice(0, 2).join(' '), // 3. First 2 words
-                words[0]                     // 4. First word
+                cleanName,
+                words.slice(0, 3).join(' '),
+                words.slice(0, 2).join(' '),
+                words[0],
             ].filter((s, i, self) => s && s.length >= 3 && self.indexOf(s) === i);
 
             for (const searchTerm of searchStrategies) {
                 this.logDebug(`🔍 Trying search strategy: "${searchTerm}"`);
 
-                // Try Brapi search
                 if (this.brapiToken) {
                     try {
                         const response = await axios.get(`${this.brapiBaseUrl}/quote/list`, {
                             params: { search: searchTerm, token: this.brapiToken },
                             timeout: 8000,
-                            httpsAgent
+                            httpsAgent,
                         });
 
-                        if (response.data && response.data.stocks && response.data.stocks.length > 0) {
-                            const stocks = response.data.stocks;
-
-                            // Check for good matches in results using normalized names
+                        const stocks = response.data?.stocks;
+                        if (Array.isArray(stocks) && stocks.length > 0) {
                             const bestMatch = stocks.find((s: any) => {
-                                const normStockName = normalizeString(s.name);
-                                const normStockTicker = s.stock.toUpperCase();
-
+                                const normStockName = normalizeString(s.name || '');
+                                const normStockTicker = String(s.stock || '').toUpperCase();
                                 return normFullName.includes(normStockName) ||
                                     normStockName.includes(normFullName) ||
                                     normFullName.includes(normStockTicker);
                             });
 
                             if (bestMatch) {
-                                this.logDebug(`✨ Strategy "${searchTerm}" found ticker: ${bestMatch.stock}`);
+                                this.logDebug(`✨ Brapi strategy "${searchTerm}" found ticker: ${bestMatch.stock}`);
                                 return bestMatch.stock;
                             }
                         }
@@ -217,18 +219,21 @@ export class MarketDataService {
                     }
                 }
 
-                // Try HG Brasil "heuristic search" if Brapi fails/missing
                 if (this.hgBrasilKey && searchTerm.length >= 4 && searchTerm.length <= 6) {
                     try {
                         const tickerCandidate = searchTerm.substring(0, 4).toUpperCase() + '3';
-                        this.logDebug(`🔍 HG Heuristic: Testing candidate "${tickerCandidate}"...`);
                         const hgUrl = `${this.hgBrasilBaseUrl}/stock_price?key=${this.hgBrasilKey}&symbol=${tickerCandidate}`;
                         const response = await axios.get(hgUrl, { timeout: 5000, httpsAgent });
-                        if (response.data && response.data.results && response.data.results[tickerCandidate] && !response.data.results[tickerCandidate].error) {
-                            this.logDebug(`✨ HG heuristic match found: ${tickerCandidate}`);
+                        if (response.data?.results?.[tickerCandidate] && !response.data.results[tickerCandidate].error) {
                             return tickerCandidate;
                         }
-                    } catch (e) { }
+                    } catch { }
+                }
+
+                const yahooTicker = await this.findTickerViaYahoo(searchTerm, normFullName);
+                if (yahooTicker) {
+                    this.logDebug(`✨ Yahoo search "${searchTerm}" found ticker: ${yahooTicker}`);
+                    return yahooTicker;
                 }
             }
 
@@ -239,65 +244,248 @@ export class MarketDataService {
         }
     }
 
+    private async findTickerViaB3(companyName: string, cleanCnpj: string): Promise<string | null> {
+        const cleanName = normalizeString(companyName).replace(/ SA$/g, '').trim();
+        const words = cleanName.split(' ').filter(w => w.length >= 2);
+        const searchTerms = Array.from(new Set([cleanName, words[0]].filter(t => t && t.length >= 2)));
+
+        for (const term of searchTerms) {
+            try {
+                const listPayload = Buffer.from(
+                    JSON.stringify({ language: 'pt-br', pageNumber: 1, pageSize: 20, company: term })
+                ).toString('base64');
+
+                const listRes = await fetch(`${this.b3ProxyBaseUrl}/GetInitialCompanies/${listPayload}`, {
+                    headers: BROWSER_HEADERS,
+                    signal: AbortSignal.timeout(8000),
+                });
+                if (!listRes.ok) continue;
+                const listData: any = await listRes.json();
+
+                const results: any[] = listData?.results || [];
+                const root8 = cleanCnpj.slice(0, 8);
+                const match = results.find((r) => {
+                    const candidate = String(r?.cnpj || '').replace(/\D/g, '');
+                    return candidate === cleanCnpj || (root8.length === 8 && candidate.slice(0, 8) === root8);
+                });
+                if (!match) continue;
+
+                if (match.codeCVM) {
+                    const detailPayload = Buffer.from(
+                        JSON.stringify({ codeCVM: String(match.codeCVM), language: 'pt-br' })
+                    ).toString('base64');
+
+                    const detailRes = await fetch(`${this.b3ProxyBaseUrl}/GetDetail/${detailPayload}`, {
+                        headers: BROWSER_HEADERS,
+                        signal: AbortSignal.timeout(8000),
+                    });
+                    if (detailRes.ok) {
+                        const detail: any = await detailRes.json();
+                        const ticker = detail.code || detail.otherCodes?.[0]?.code;
+                        if (ticker && typeof ticker === 'string') {
+                            return ticker.trim().toUpperCase();
+                        }
+                    }
+                }
+
+                if (match.issuingCompany) {
+                    return `${String(match.issuingCompany).trim().toUpperCase()}3`;
+                }
+            } catch (err: any) {
+                this.logDebug(`⚠️ B3 discovery failed for "${term}": ${err?.message || 'Error'}`);
+            }
+        }
+        return null;
+    }
+
+    private async findTickerViaYahoo(searchTerm: string, normFullName: string): Promise<string | null> {
+        try {
+            const response = await axios.get('https://query1.finance.yahoo.com/v1/finance/search', {
+                params: { q: searchTerm, quotesCount: 6, newsCount: 0 },
+                headers: BROWSER_HEADERS,
+                timeout: 8000,
+            });
+
+            const quotes: any[] = response.data?.quotes || [];
+            const saoQuotes = quotes.filter(
+                (q) =>
+                    q?.exchange === 'SAO' &&
+                    typeof q?.symbol === 'string' &&
+                    q.symbol.endsWith('.SA') &&
+                    !/^[A-Z0-9]+F\.SA$/i.test(q.symbol)
+            );
+            if (saoQuotes.length === 0) return null;
+
+            const nameTokens = normFullName
+                .replace(/ SA$/g, '')
+                .split(' ')
+                .filter(w => w.length >= 3);
+
+            const matched = saoQuotes.find((q) => {
+                const candidateName = normalizeString(`${q.shortname || ''} ${q.longname || ''}`);
+                return nameTokens.some((tok) => candidateName.includes(tok));
+            }) || (saoQuotes.length === 1 ? saoQuotes[0] : null);
+
+            if (matched?.symbol) {
+                return String(matched.symbol).replace(/\.SA$/i, '').toUpperCase();
+            }
+        } catch (err: any) {
+            this.logDebug(`⚠️ Yahoo search failed for "${searchTerm}": ${err?.message || 'Error'}`);
+        }
+        return null;
+    }
+
+    private async fetchB3TotalShares(ticker: string): Promise<number | null> {
+        const issuingCompany = ticker.replace(/\d+[A-Z]?$/i, '').trim().toUpperCase();
+        if (!issuingCompany) return null;
+
+        const cached = this.sharesCache.get(issuingCompany);
+        if (cached && cached.expiresAt > Date.now()) {
+            return cached.shares;
+        }
+
+        const payload = Buffer.from(
+            JSON.stringify({ issuingCompany, language: 'pt-br' })
+        ).toString('base64');
+
+        for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+                const response = await fetch(
+                    `${this.b3ProxyBaseUrl}/GetListedSupplementCompany/${payload}`,
+                    {
+                        headers: BROWSER_HEADERS,
+                        signal: AbortSignal.timeout(15000),
+                    }
+                );
+                if (!response.ok) continue;
+
+                const payloadData: any = await response.json();
+                const item = Array.isArray(payloadData) ? payloadData[0] : payloadData;
+                const rawShares = item?.totalNumberShares;
+                if (!rawShares) return null;
+
+                const digits = String(rawShares).replace(/\D/g, '');
+                const totalShares = Number(digits);
+                if (Number.isFinite(totalShares) && totalShares > 0) {
+                    this.sharesCache.set(issuingCompany, {
+                        shares: totalShares,
+                        expiresAt: Date.now() + SHARES_CACHE_TTL_MS,
+                    });
+                    return totalShares;
+                }
+                return null;
+            } catch (err: any) {
+                this.logDebug(`⚠️ B3 shares lookup failed for ${issuingCompany} (attempt ${attempt + 1}): ${err?.message || 'Error'}`);
+                if (attempt === 0) {
+                    await new Promise((resolve) => setTimeout(resolve, 1000));
+                }
+            }
+        }
+        return null;
+    }
+
+    private async fetchYahooAndB3Quote(ticker: string): Promise<MarketData | null> {
+        try {
+            const cleanTicker = ticker.trim().toUpperCase().replace(/\.SA$/i, '');
+            const [chartRes, totalShares] = await Promise.all([
+                axios.get(`https://query1.finance.yahoo.com/v8/finance/chart/${cleanTicker}.SA`, {
+                    params: { interval: '1d', range: '5d' },
+                    headers: BROWSER_HEADERS,
+                    timeout: 8000,
+                }),
+                this.fetchB3TotalShares(cleanTicker),
+            ]);
+
+            const meta = chartRes.data?.chart?.result?.[0]?.meta;
+            if (!meta) return null;
+
+            const rawPrice = meta.regularMarketPrice ?? meta.chartPreviousClose;
+            const price = typeof rawPrice === 'number' && Number.isFinite(rawPrice) ? rawPrice : undefined;
+            if (!price || price <= 0) return null;
+
+            const marketCap =
+                totalShares && totalShares > 0 ? Math.round(price * totalShares) : undefined;
+
+            return {
+                ticker: cleanTicker,
+                price,
+                marketCap,
+                currency: meta.currency || 'BRL',
+                updatedAt: meta.regularMarketTime ? new Date(meta.regularMarketTime * 1000) : new Date(),
+                source: marketCap ? 'B3 / Yahoo Finance' : 'Yahoo Finance (B3)',
+            };
+        } catch (err: any) {
+            this.logDebug(`⚠️ Yahoo/B3 quote failed for ${ticker}: ${err?.message || 'Error'}`);
+            return null;
+        }
+    }
+
     private async fetchTickerData(ticker: string): Promise<MarketData | null> {
-        // 1. Try Brapi first
+        const cacheKey = ticker.trim().toUpperCase();
+        const cached = this.tickerCache.get(cacheKey);
+        if (cached && cached.expiresAt > Date.now()) {
+            this.logDebug(`⚡ Market cache hit for ${cacheKey}`);
+            return cached.data;
+        }
+
+        // 1. Try Brapi if token configured
         if (this.brapiToken) {
             try {
                 this.logDebug(`🔍 Fetching data for ${ticker} from Brapi...`);
                 const response = await axios.get(`${this.brapiBaseUrl}/quote/${ticker}`, {
                     params: { token: this.brapiToken },
                     timeout: 10000,
-                    httpsAgent
+                    httpsAgent,
                 });
 
-                if (response.data && response.data.results && response.data.results[0]) {
-                    const result = response.data.results[0];
-                    this.logDebug(`✅ Data fetched from Brapi for ${ticker}`);
-                    return {
+                const result = response.data?.results?.[0];
+                if (result) {
+                    const data: MarketData = {
                         ticker: result.symbol,
                         price: result.regularMarketPrice,
                         marketCap: result.marketCap,
                         currency: result.currency,
                         updatedAt: new Date(result.regularMarketTime),
-                        source: 'Brapi'
+                        source: 'Brapi',
                     };
-                } else {
-                    this.logDebug(`⚠️ Brapi zero results for ${ticker}: ${JSON.stringify(response.data)}`);
+                    this.tickerCache.set(cacheKey, { data, expiresAt: Date.now() + MARKET_CACHE_TTL_MS });
+                    return data;
                 }
             } catch (brapiError: any) {
                 this.logDebug(`⚠️ Brapi fetch failed: ${brapiError.message}`);
             }
         }
 
-        // 2. Fallback to HG Brasil
+        // 2. Try HG Brasil if key configured
         if (this.hgBrasilKey) {
             try {
                 this.logDebug(`🔍 Falling back to HG Brasil for ${ticker}...`);
                 const hgUrl = `${this.hgBrasilBaseUrl}/stock_price?key=${this.hgBrasilKey}&symbol=${ticker}`;
-                const response = await axios.get(hgUrl, {
-                    timeout: 10000,
-                    httpsAgent
-                });
+                const response = await axios.get(hgUrl, { timeout: 10000, httpsAgent });
+                const result = response.data?.results?.[ticker];
 
-                if (response.data && response.data.results && response.data.results[ticker]) {
-                    const result = response.data.results[ticker];
-                    this.logDebug(`✅ Data fetched from HG Brasil for ${ticker}`);
-                    return {
+                if (result && !result.error) {
+                    const data: MarketData = {
                         ticker: result.symbol,
                         price: result.price,
                         marketCap: result.market_cap,
                         currency: 'BRL',
                         updatedAt: new Date(),
-                        source: 'HG Brasil'
+                        source: 'HG Brasil',
                     };
-                } else {
-                    this.logDebug(`❌ HG Brasil zero results for ${ticker}: ${JSON.stringify(response.data)}`);
+                    this.tickerCache.set(cacheKey, { data, expiresAt: Date.now() + MARKET_CACHE_TTL_MS });
+                    return data;
                 }
             } catch (hgError: any) {
                 this.logDebug(`❌ HG Brasil fetch failed: ${hgError.message}`);
             }
-        } else {
-            this.logDebug('ℹ️ HG Brasil key is missing');
+        }
+
+        // 3. Free B3 Official + Yahoo Finance fallback (no API key required)
+        const freeData = await this.fetchYahooAndB3Quote(ticker);
+        if (freeData) {
+            this.tickerCache.set(cacheKey, { data: freeData, expiresAt: Date.now() + MARKET_CACHE_TTL_MS });
+            return freeData;
         }
 
         return null;

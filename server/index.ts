@@ -45,8 +45,10 @@ async function setupApp() {
     const status = err.status || err.statusCode || 500;
     const message = err.message || "Internal Server Error";
 
-    res.status(status).json({ message });
-    throw err;
+    console.error("Unhandled Express error:", err);
+    if (!res.headersSent) {
+      res.status(status).json({ message });
+    }
   });
 
   if (app.get("env") === "development") {
@@ -59,6 +61,8 @@ async function setupApp() {
   MonitoringService.start();
 
   const port = parseInt(process.env.PORT || '5000', 10);
+  server.requestTimeout = 180000;
+  server.headersTimeout = 185000;
   server.listen({
     port,
     host: "0.0.0.0",

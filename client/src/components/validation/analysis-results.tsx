@@ -1,10 +1,14 @@
+import { FinancialFindings, ComplianceFindings, Coverage } from "@/components/validation/evidence";
+import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { downloadPDF } from "@/lib/pdfExport";
+import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import ScoreCircle from "./score-circle";
-import { Download, Bell, FileCheck, BarChart3, CheckCircle, Users, Shield, AlertTriangle, TrendingUp } from "lucide-react";
+import { SendToErpButton } from "./send-to-erp-button";
+import { Download, Bell, FileCheck, BarChart3, CheckCircle, Users, Shield, AlertTriangle, TrendingUp, ExternalLink } from "lucide-react";
 
 interface AnalysisResultsProps {
   result: any;
@@ -14,6 +18,8 @@ interface AnalysisResultsProps {
 export default function AnalysisResults({ result, onNewValidation }: AnalysisResultsProps) {
   const { toast } = useToast();
   const { validation, supplier, partners, analysis } = result;
+  const [isMonitoring, setIsMonitoring] = useState(Boolean(validation?.monitoringEnabled));
+  const [isTogglingMonitoring, setIsTogglingMonitoring] = useState(false);
 
   const handleExportPDF = async () => {
     try {
@@ -31,11 +37,30 @@ export default function AnalysisResults({ result, onNewValidation }: AnalysisRes
     }
   };
 
-  const handleScheduleMonitoring = () => {
-    toast({
-      title: "Monitoramento Agendado",
-      description: "Você receberá alertas sobre mudanças neste fornecedor.",
-    });
+  const handleScheduleMonitoring = async () => {
+    if (!validation?.id || isTogglingMonitoring) return;
+    setIsTogglingMonitoring(true);
+    const nextEnabled = !isMonitoring;
+    try {
+      await apiRequest("PATCH", `/api/validations/${validation.id}/monitoring`, {
+        enabled: nextEnabled,
+      });
+      setIsMonitoring(nextEnabled);
+      toast({
+        title: nextEnabled ? "Monitoramento Ativado" : "Monitoramento Pausado",
+        description: nextEnabled
+          ? "Você receberá alertas sobre mudanças neste fornecedor."
+          : "Monitoramento automático desativado para esta validação.",
+      });
+    } catch (error: any) {
+      toast({
+        title: "Erro ao atualizar monitoramento",
+        description: error?.message || "Tente novamente.",
+        variant: "destructive",
+      });
+    } finally {
+      setIsTogglingMonitoring(false);
+    }
   };
 
   const formatDate = (date: string | Date) => {
@@ -61,6 +86,7 @@ export default function AnalysisResults({ result, onNewValidation }: AnalysisRes
             {/* Score Visualization */}
             <div className="flex flex-col items-center">
               <ScoreCircle score={validation.score} />
+              <Coverage assessment={analysis?.cadastralStatus?.assessment} />
               <StatusBadge
                 status={validation.status}
                 className="mt-4 px-3 py-1 text-sm font-medium"
@@ -81,9 +107,22 @@ export default function AnalysisResults({ result, onNewValidation }: AnalysisRes
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div>
                   <p className="text-sm text-muted-foreground">Status</p>
-                  <p className="font-medium text-foreground" data-testid="company-status">
-                    {supplier?.legalStatus || 'N/A'}
-                  </p>
+                  <div className="flex flex-wrap items-center justify-center lg:justify-start gap-2">
+                    <p className="font-medium text-foreground" data-testid="company-status">
+                      {supplier?.legalStatus || 'N/A'}
+                    </p>
+                    {analysis?.financialHealth?.isBankrupt && (
+                      <span className="px-2 py-0.5 text-xs font-semibold rounded bg-red-600 text-white">
+                        FALIDA
+                      </span>
+                    )}
+                    {!analysis?.financialHealth?.isBankrupt &&
+                      analysis?.financialHealth?.judicialRecovery && (
+                        <span className="px-2 py-0.5 text-xs font-semibold rounded bg-red-600 text-white">
+                          EM RECUPERAÇÃO JUDICIAL
+                        </span>
+                      )}
+                  </div>
                 </div>
                 <div>
                   <p className="text-sm text-muted-foreground">Situação</p>
@@ -110,13 +149,15 @@ export default function AnalysisResults({ result, onNewValidation }: AnalysisRes
                 Exportar PDF
               </Button>
               <Button
-                variant="secondary"
+                variant={isMonitoring ? "default" : "secondary"}
                 onClick={handleScheduleMonitoring}
+                disabled={isTogglingMonitoring || !validation?.id}
                 data-testid="button-schedule-monitoring"
               >
                 <Bell className="w-4 h-4 mr-2" />
-                Monitorar
+                {isTogglingMonitoring ? 'Salvando...' : isMonitoring ? 'Monitorando' : 'Monitorar'}
               </Button>
+              {validation?.id && <SendToErpButton validationId={validation.id} />}
             </div>
           </div>
         </CardContent>
@@ -137,6 +178,7 @@ export default function AnalysisResults({ result, onNewValidation }: AnalysisRes
                 <StatusBadge
                   status={supplier?.legalStatus === 'ATIVA' ? 'approved' : 'critical'}
                   size="sm"
+                  text={supplier?.legalStatus || 'N/A'}
                 />
               </div>
               <div className="flex justify-between items-center">
@@ -157,6 +199,101 @@ export default function AnalysisResults({ result, onNewValidation }: AnalysisRes
                   {formatCurrency(supplier?.shareCapital || 0)}
                 </span>
               </div>
+
+              {analysis?.cadastralStatus?.simplesNacional && !analysis.cadastralStatus.simplesNacional.unverified && (
+                <div className="flex justify-between items-center gap-2 pt-1 border-t border-border/50">
+                  <span className="text-sm text-muted-foreground">Simples Nacional</span>
+                  <div className="flex items-center gap-2">
+                    {analysis.cadastralStatus.simplesNacional.receiptUrl && (
+                      <a
+                        href={analysis.cadastralStatus.simplesNacional.receiptUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
+                      >
+                        Comprovante
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                    <StatusBadge
+                      status={analysis.cadastralStatus.simplesNacional.optanteSimples ? 'approved' : 'neutral'}
+                      size="sm"
+                      text={
+                        analysis.cadastralStatus.simplesNacional.optanteMei
+                          ? 'MEI'
+                          : analysis.cadastralStatus.simplesNacional.optanteSimples
+                            ? 'OPTANTE'
+                            : 'NÃO OPTANTE'
+                      }
+                    />
+                  </div>
+                </div>
+              )}
+
+              {analysis?.cadastralStatus?.sintegra && (
+                <div className="flex justify-between items-center gap-2">
+                  <span className="text-sm text-muted-foreground">
+                    IE / SINTEGRA {analysis.cadastralStatus.sintegra.uf ? `(${analysis.cadastralStatus.sintegra.uf})` : ''}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    {analysis.cadastralStatus.sintegra.receiptUrl && (
+                      <a
+                        href={analysis.cadastralStatus.sintegra.receiptUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
+                      >
+                        Comprovante
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                    <span className="text-xs font-medium text-foreground">
+                      {analysis.cadastralStatus.sintegra.status === 'found'
+                        ? analysis.cadastralStatus.sintegra.inscricaoEstadual || 'Habilitada'
+                        : analysis.cadastralStatus.sintegra.status === 'not_registered'
+                          ? 'Sem IE / Não contribuinte'
+                          : 'Não verificada'}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {analysis?.cadastralStatus?.brasilApi?.cepVerification && (
+                <div className="flex justify-between items-center gap-2">
+                  <span className="text-sm text-muted-foreground">CEP &amp; Localização</span>
+                  <div className="flex items-center gap-2">
+                    {analysis.cadastralStatus.brasilApi.cepVerification.googleMapsUrl && (
+                      <a
+                        href={analysis.cadastralStatus.brasilApi.cepVerification.googleMapsUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
+                      >
+                        Ver no Mapa
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                    <StatusBadge
+                      status={analysis.cadastralStatus.brasilApi.cepVerification.addressMatch ? 'approved' : 'attention'}
+                      size="sm"
+                      text={analysis.cadastralStatus.brasilApi.cepVerification.addressMatch ? 'VALIDADO' : 'DIVERGENTE'}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {analysis?.cadastralStatus?.brasilApi?.domainVerification && (
+                <div className="flex justify-between items-center gap-2">
+                  <span className="text-sm text-muted-foreground">
+                    Domínio ({analysis.cadastralStatus.brasilApi.domainVerification.domain})
+                  </span>
+                  <StatusBadge
+                    status={analysis.cadastralStatus.brasilApi.domainVerification.active ? 'approved' : 'attention'}
+                    size="sm"
+                    text={analysis.cadastralStatus.brasilApi.domainVerification.active ? 'ATIVO (.BR)' : analysis.cadastralStatus.brasilApi.domainVerification.status}
+                  />
+                </div>
+              )}
             </div>
           </CardContent>
         </Card>
@@ -168,40 +305,63 @@ export default function AnalysisResults({ result, onNewValidation }: AnalysisRes
               <BarChart3 className="w-5 h-5 text-primary mr-2" />
               Saúde Financeira
             </h3>
-            <div className="space-y-3">
-              <div className="flex justify-between items-center">
-                <span className="text-sm text-muted-foreground">Protestos</span>
-                <StatusBadge
-                  status={analysis?.financialHealth?.protests?.length > 0 ? 'critical' : 'approved'}
-                  size="sm"
-                  text={analysis?.financialHealth?.protests?.length > 0 ? 'ENCONTRADOS' : 'NENHUM'}
-                />
+            {analysis?.financialHealth ? (
+              <div className="space-y-3">
+                <FinancialFindings data={analysis.financialHealth} />
+                {analysis.financialHealth.pgfnDebtors && (
+                  <div className="flex justify-between items-center gap-2">
+                    <span className="text-sm text-muted-foreground">Dívida Ativa Federal (PGFN)</span>
+                    <div className="flex items-center gap-2">
+                      {analysis.financialHealth.pgfnDebtors.receiptUrl && (
+                        <a
+                          href={analysis.financialHealth.pgfnDebtors.receiptUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
+                        >
+                          Comprovante
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+                      <StatusBadge
+                        status={
+                          analysis.financialHealth.pgfnDebtors.unverified
+                            ? 'neutral'
+                            : analysis.financialHealth.pgfnDebtors.hasDebts
+                              ? 'critical'
+                              : 'approved'
+                        }
+                        size="sm"
+                        text={
+                          analysis.financialHealth.pgfnDebtors.unverified
+                            ? 'NÃO VERIFICADA'
+                            : analysis.financialHealth.pgfnDebtors.hasDebts
+                              ? analysis.financialHealth.pgfnDebtors.totalDebtFormatted || 'CONSTA DÉBITO'
+                              : 'NADA CONSTA'
+                        }
+                      />
+                    </div>
+                  </div>
+                )}
+                {analysis.financialHealth.serasaScore && (
+                  <div className="flex justify-between items-center">
+                    <span className="text-sm text-muted-foreground">Score Serasa</span>
+                    <span className="text-sm text-foreground">
+                      {analysis.financialHealth.serasaScore}/1000
+                    </span>
+                  </div>
+                )}
               </div>
-              <div className="flex justify-between items-center">
-                <span className="text-sm text-muted-foreground">Falências</span>
-                <StatusBadge
-                  status={analysis?.financialHealth?.bankruptcies?.length > 0 ? 'critical' : 'approved'}
-                  size="sm"
-                  text={analysis?.financialHealth?.bankruptcies?.length > 0 ? 'ENCONTRADAS' : 'NENHUMA'}
-                />
+            ) : (
+              <div className="space-y-2">
+                <p className="text-sm text-muted-foreground">
+                  ⚡ Análise rápida — saúde financeira não consultada.
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  Utilize a <strong>Validação Completa CNPJ</strong> para consultar protestos, falências e recuperação judicial.
+                </p>
               </div>
-              <div className="flex justify-between items-center">
-                <span className="text-sm text-muted-foreground">Recuperação Judicial</span>
-                <StatusBadge
-                  status={analysis?.financialHealth?.judicialRecovery ? 'critical' : 'approved'}
-                  size="sm"
-                  text={analysis?.financialHealth?.judicialRecovery ? 'SIM' : 'NÃO'}
-                />
-              </div>
-              {analysis?.financialHealth?.serasaScore && (
-                <div className="flex justify-between items-center">
-                  <span className="text-sm text-muted-foreground">Score Serasa</span>
-                  <span className="text-sm text-foreground">
-                    {analysis.financialHealth.serasaScore}/1000
-                  </span>
-                </div>
-              )}
-            </div>
+            )}
           </CardContent>
         </Card>
 
@@ -212,28 +372,77 @@ export default function AnalysisResults({ result, onNewValidation }: AnalysisRes
               <CheckCircle className="w-5 h-5 text-primary mr-2" />
               Certidões Negativas
             </h3>
-            <div className="space-y-3">
-              {['federal', 'state', 'municipal', 'labor'].map((certType) => {
-                const cert = analysis?.certificates?.[certType];
-                const isValid = cert?.status === 'valid';
-                const isExpiring = cert?.status === 'expiring';
+            {analysis?.certificates ? (
+              <div className="space-y-3">
+                {['federal', 'state', 'municipal', 'labor', 'fgts']
+                  .filter((certType) => certType !== 'fgts' || Boolean(analysis.certificates?.fgts))
+                  .map((certType) => {
+                  const cert = analysis.certificates[certType];
+                  const isValid = cert?.status === 'valid';
+                  const isExpiring = cert?.status === 'expiring';
+                  const isUnverified = !cert?.status || cert.status === 'unverified';
+                  const label =
+                    certType === 'federal'
+                      ? 'Federal'
+                      : certType === 'state'
+                        ? 'Estadual'
+                        : certType === 'municipal'
+                          ? 'Municipal'
+                          : certType === 'fgts'
+                            ? 'FGTS / CRF (Caixa)'
+                            : 'Trabalhista';
 
-                return (
-                  <div key={certType} className="flex justify-between items-center">
-                    <span className="text-sm text-muted-foreground capitalize">
-                      {certType === 'federal' ? 'Federal' :
-                        certType === 'state' ? 'Estadual' :
-                          certType === 'municipal' ? 'Municipal' : 'Trabalhista'}
-                    </span>
-                    <StatusBadge
-                      status={isValid ? 'approved' : isExpiring ? 'attention' : 'critical'}
-                      size="sm"
-                      text={isValid ? 'VÁLIDA' : isExpiring ? 'VENCENDO' : 'INVÁLIDA'}
-                    />
-                  </div>
-                );
-              })}
-            </div>
+                  return (
+                    <div key={certType} className="space-y-1">
+                      <div className="flex justify-between items-center gap-2">
+                        <span className="text-sm text-muted-foreground capitalize">{label}</span>
+                        <div className="flex items-center gap-2">
+                          {cert?.receiptUrl && (
+                            <a
+                              href={cert.receiptUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
+                            >
+                              Ver certidão
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                          )}
+                          <StatusBadge
+                            status={isValid ? 'approved' : isExpiring ? 'attention' : isUnverified ? 'neutral' : 'critical'}
+                            size="sm"
+                            text={isValid ? 'VÁLIDA' : isExpiring ? 'VENCENDO' : isUnverified ? 'NÃO VERIFICADA' : cert?.status === 'expired' ? 'VENCIDA' : 'COM PENDÊNCIA'}
+                          />
+                        </div>
+                      </div>
+                      {!isUnverified && (cert?.expiryDate || cert?.documentNumber) && (
+                        <p className="text-xs text-muted-foreground">
+                          {cert?.expiryDate ? `Validade: ${formatDate(cert.expiryDate)}` : ''}
+                          {cert?.expiryDate && cert?.documentNumber ? ' • ' : ''}
+                          {cert?.documentNumber ? `Cód: ${cert.documentNumber}` : ''}
+                        </p>
+                      )}
+                      {cert?.processCount != null && <p className="text-sm">{cert.processCount} processo(s) na CNDT</p>}
+                            {cert?.note && (
+                        <p className="text-xs text-muted-foreground">{cert.note}</p>
+                      )}
+                      {!isValid && cert?.issue && (
+                        <p className="text-xs text-muted-foreground line-clamp-2">{cert.issue}</p>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <p className="text-sm text-muted-foreground">
+                  ⚡ Análise rápida — certidões não consultadas.
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  Utilize a <strong>Validação Completa CNPJ</strong> para verificar certidões negativas.
+                </p>
+              </div>
+            )}
           </CardContent>
         </Card>
 
@@ -247,74 +456,82 @@ export default function AnalysisResults({ result, onNewValidation }: AnalysisRes
 
             {analysis?.riskAnalysis ? (
               <div className="space-y-4">
-                {/* Compliance Score */}
-                <div className="flex justify-between items-center p-3 bg-muted rounded-lg">
-                  <span className="text-sm text-muted-foreground">Score de Compliance</span>
-                  <div className="flex items-center space-x-2">
-                    <span className="text-lg font-bold text-foreground">
-                      {analysis.riskAnalysis.complianceScore}/100
-                    </span>
-                    <StatusBadge
-                      status={analysis.riskAnalysis.complianceScore >= 80 ? 'approved' :
-                        analysis.riskAnalysis.complianceScore >= 50 ? 'attention' : 'critical'}
-                      size="sm"
-                      text={analysis.riskAnalysis.riskLevel || (
-                        analysis.riskAnalysis.complianceScore >= 80 ? 'BAIXO' :
-                          analysis.riskAnalysis.complianceScore >= 60 ? 'MÉDIO' :
-                            analysis.riskAnalysis.complianceScore >= 40 ? 'ALTO' : 'CRÍTICO'
-                      )}
-                    />
-                  </div>
-                </div>
-
-                {/* Compliance Checks */}
+                <ComplianceFindings data={analysis.riskAnalysis} />
                 <div className="space-y-2">
-                  <h4 className="text-sm font-medium text-foreground">Verificações Governamentais</h4>
+                  {analysis.riskAnalysis.esg?.ibama && (
+                    <div className="flex justify-between items-center gap-2">
+                      <span className="text-sm text-muted-foreground">IBAMA (Ambiental / ESG)</span>
+                      <div className="flex items-center gap-2">
+                        {(analysis.riskAnalysis.esg.ibama.receiptUrl || analysis.riskAnalysis.complianceReceipts?.ibama) && (
+                          <a
+                            href={analysis.riskAnalysis.esg.ibama.receiptUrl || analysis.riskAnalysis.complianceReceipts?.ibama}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
+                          >
+                            Comprovante
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        )}
+                        <StatusBadge
+                          status={
+                            analysis.riskAnalysis.esg.ibama.status === 'regular'
+                              ? 'approved'
+                              : analysis.riskAnalysis.esg.ibama.status === 'irregular'
+                                ? 'critical'
+                                : 'neutral'
+                          }
+                          size="sm"
+                          text={
+                            analysis.riskAnalysis.esg.ibama.status === 'regular'
+                              ? 'REGULAR'
+                              : analysis.riskAnalysis.esg.ibama.status === 'irregular'
+                                ? 'IRREGULAR'
+                                : analysis.riskAnalysis.esg.ibama.status === 'not_applicable' ||
+                                    analysis.riskAnalysis.esg.ibama.status === 'not_registered'
+                                  ? 'Sem registro'
+                                  : 'NÃO VERIFICADO'
+                          }
+                        />
+                      </div>
+                    </div>
+                  )}
 
-                  <div className="flex justify-between items-center">
-                    <span className="text-sm text-muted-foreground">CEIS (Inidôneas/Suspensas)</span>
-                    <StatusBadge
-                      status={analysis.riskAnalysis.complianceChecks?.ceis ? 'critical' : 'approved'}
-                      size="sm"
-                      text={analysis.riskAnalysis.complianceChecks?.ceis ? 'ENCONTRADO' : 'LIMPO'}
-                    />
-                  </div>
-
-                  <div className="flex justify-between items-center">
-                    <span className="text-sm text-muted-foreground">CNEP (Empresas Punidas)</span>
-                    <StatusBadge
-                      status={analysis.riskAnalysis.complianceChecks?.cnep ? 'critical' : 'approved'}
-                      size="sm"
-                      text={analysis.riskAnalysis.complianceChecks?.cnep ? 'ENCONTRADO' : 'LIMPO'}
-                    />
-                  </div>
-
-                  <div className="flex justify-between items-center">
-                    <span className="text-sm text-muted-foreground">Lista de Sanções (CGU)</span>
-                    <StatusBadge
-                      status={analysis.riskAnalysis.complianceChecks.sanctionList ? 'critical' : 'approved'}
-                      size="sm"
-                      text={analysis.riskAnalysis.complianceChecks.sanctionList ? 'ENCONTRADO' : 'LIMPO'}
-                    />
-                  </div>
-
-                  <div className="flex justify-between items-center">
-                    <span className="text-sm text-muted-foreground">Trabalho Escravo (MTE)</span>
-                    <StatusBadge
-                      status={analysis.riskAnalysis.complianceChecks.workSlavery ? 'critical' : 'approved'}
-                      size="sm"
-                      text={analysis.riskAnalysis.complianceChecks.workSlavery ? 'ENCONTRADO' : 'LIMPO'}
-                    />
-                  </div>
-
-                  <div className="flex justify-between items-center">
-                    <span className="text-sm text-muted-foreground">Pessoa Politicamente Exposta</span>
-                    <StatusBadge
-                      status={analysis.riskAnalysis.complianceChecks.pep ? 'attention' : 'approved'}
-                      size="sm"
-                      text={analysis.riskAnalysis.complianceChecks.pep ? 'SIM' : 'NÃO'}
-                    />
-                  </div>
+                  {analysis.financialHealth?.pgfnDebtors && (
+                    <div className="flex justify-between items-center gap-2">
+                      <span className="text-sm text-muted-foreground">Dívida Ativa Federal (PGFN)</span>
+                      <div className="flex items-center gap-2">
+                        {analysis.financialHealth.pgfnDebtors.receiptUrl && (
+                          <a
+                            href={analysis.financialHealth.pgfnDebtors.receiptUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
+                          >
+                            Comprovante
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        )}
+                        <StatusBadge
+                          status={
+                            analysis.financialHealth.pgfnDebtors.unverified
+                              ? 'attention'
+                              : analysis.financialHealth.pgfnDebtors.hasDebts
+                                ? 'critical'
+                                : 'approved'
+                          }
+                          size="sm"
+                          text={
+                            analysis.financialHealth.pgfnDebtors.unverified
+                              ? 'NÃO VERIFICADA'
+                              : analysis.financialHealth.pgfnDebtors.hasDebts
+                                ? 'CONSTA'
+                                : 'NADA CONSTA'
+                          }
+                        />
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Risk Factors */}
@@ -410,7 +627,7 @@ export default function AnalysisResults({ result, onNewValidation }: AnalysisRes
                       {partner.sharePercentage !== null && partner.sharePercentage !== undefined && partner.sharePercentage > 0 && (
                         <div className="text-right">
                           <span className="text-sm font-medium text-primary">
-                            {partner.sharePercentage}
+                            {Number(partner.sharePercentage).toFixed(2)}%
                           </span>
                         </div>
                       )}

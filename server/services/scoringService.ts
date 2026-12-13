@@ -23,165 +23,136 @@ class ScoringService {
   };
 
   calculateRiskScore(supplier: Supplier, analysis: any): number {
-    let totalScore = 0;
+    const components: Array<{score: number; weight: number}> = [];
+    const pending: string[] = [];
+    const add = (label: string, verified: boolean, score: number, weight: number) => {
+      if (verified && Number.isFinite(score)) components.push({score, weight});
+      else pending.push(label);
+    };
+    const w = this.weights;
+    const status = String(supplier.legalStatus || '').trim().toUpperCase();
+    add('Cadastro', ['ATIVA','BAIXADA','SUSPENSA','INAPTA','NULA'].includes(status),
+      this.calculateCadastralScore(supplier, analysis.cadastralStatus), w.cadastralStatus);
+    const date = supplier.openingDate && new Date(supplier.openingDate);
+    add('Abertura', !!date && date.getTime() <= Date.now(), this.calculateAgeScore(date), w.companyAge);
+    add('Porte', !!supplier.companySize && supplier.companySize !== 'N/A', this.calculateSizeScore(supplier.companySize), w.companySize);
+    const quick = analysis.dataSource === 'quick-cadastral-only';
+    if (!quick) {
+      const f = analysis.financialHealth;
+      const debt = f?.pgfnDebtors;
+      const financial = [
+        ['Protestos', f?.protestsVerified, f?.protests?.length > 0],
+        ['Falência', f?.bankruptciesVerified, f?.isBankrupt],
+        ['Recuperação judicial', f?.judicialRecoveryVerified, f?.judicialRecovery],
+        ['PGFN', debt && !debt.unverified && typeof debt.hasDebts === 'boolean', debt?.hasDebts]
+      ] as const;
+      for (const [key, verified, found] of financial)
+        add(key, !!verified, found ? 0 : 100, w.financialHealth / financial.length);
+      const certificates = {federal:'Federal',state:'Estadual',municipal:'Municipal',labor:'Trabalhista',fgts:'FGTS'};
+      for (const [key,label] of Object.entries(certificates)) {
+        const cert = analysis.certificates?.[key];
+        const value = cert?.status;
+        add(label, ['valid','expiring','expired','invalid'].includes(value),
+          value === 'valid' ? 100 : value === 'expiring' ? 50 : 0, w.certificates / 5);
+      }
+      const legal = analysis.legalIssues;
+      add('Processos judiciais', legal?.verified === true, this.calculateLegalScore(legal), w.legalIssues);
+      for (const key of ['ceis','cnep','workSlavery']) {
+        const evidence = analysis.riskAnalysis?.evidence?.[key];
+        add(key, evidence?.verified === true, evidence?.found ? 0 : 100, w.riskCompliance / 3);
+      }
+    }
+    const totalWeight = components.reduce((sum, item) => sum + item.weight, 0);
+    const weightedSum = components.reduce((sum, item) => sum + item.score * item.weight, 0);
+    analysis.cadastralStatus ??= {};
+    analysis.cadastralStatus.assessment = {
+      coverage: Math.round(totalWeight * 100), pending, quick,
+      incomplete: pending.length > 0 || quick
+    };
+    let finalScore = totalWeight > 0 ? weightedSum / totalWeight : 0;
 
-    // Cadastral Status Score (0-100)
-    const cadastralScore = this.calculateCadastralScore(supplier, analysis.cadastralStatus);
-    totalScore += cadastralScore * this.weights.cadastralStatus;
+    // Apply universal risk caps in severity order when critical risk flags are present
+    const legalStatusUpper = String(supplier.legalStatus || '').toUpperCase().trim();
+    const certs = analysis?.certificates;
+    const invalidCertCount = certs
+      ? ['federal', 'state', 'municipal', 'labor', 'fgts'].filter(
+          (k) => certs[k]?.status === 'invalid' || certs[k]?.status === 'expired'
+        ).length
+      : 0;
+    const pgfnDebt = Number(analysis?.financialHealth?.pgfnDebtors?.totalDebt || 0);
+    const hasPgfnDebts = Boolean(analysis?.financialHealth?.pgfnDebtors?.hasDebts);
+    const isBankrupt =
+      Boolean(analysis?.financialHealth?.isBankrupt) ||
+      (Array.isArray(analysis?.financialHealth?.bankruptcies) &&
+        analysis.financialHealth.bankruptcies.length > 0);
+    const inRecovery =
+      Boolean(analysis?.financialHealth?.judicialRecovery) ||
+      legalStatusUpper.includes('RECUPERA');
 
-    // Financial Health Score (0-100)
-    const financialScore = this.calculateFinancialScore(analysis.financialHealth);
-    totalScore += financialScore * this.weights.financialHealth;
+    const checks = analysis?.riskAnalysis?.complianceChecks;
+    const hasCriticalSanction = Boolean(checks?.ceis || checks?.cnep || checks?.workSlavery);
+    const ibamaIrregular = analysis?.riskAnalysis?.esg?.ibama?.status === 'irregular';
+    const sintegraStatus = String(
+      analysis?.cadastralStatus?.sintegra?.situacaoCadastral || ''
+    );
+    const sintegraIrregular =
+      /inabilitad|suspens|baixad|cassad|irregular|cancelad|nula/i.test(sintegraStatus);
 
-    // Certificates Score (0-100)
-    const certificatesScore = this.calculateCertificatesScore(analysis.certificates);
-    totalScore += certificatesScore * this.weights.certificates;
+    if (isBankrupt) {
+      finalScore = Math.min(finalScore, 20);
+    } else if (legalStatusUpper === 'BAIXADA' || legalStatusUpper === 'INAPTA' || legalStatusUpper === 'NULA') {
+      finalScore = Math.min(finalScore, 25);
+    } else if (hasCriticalSanction || inRecovery) {
+      finalScore = Math.min(finalScore, 35);
+    } else if ((pgfnDebt >= 1_000_000 && invalidCertCount >= 1) || invalidCertCount >= 2) {
+      finalScore = Math.min(finalScore, 45);
+    } else if (legalStatusUpper === 'SUSPENSA') {
+      finalScore = Math.min(finalScore, 55);
+    } else if (hasPgfnDebts || invalidCertCount >= 1 || ibamaIrregular || sintegraIrregular) {
+      finalScore = Math.min(finalScore, 74);
+    }
 
-    // Legal Issues Score (0-100)
-    const legalScore = this.calculateLegalScore(analysis.legalIssues);
-    totalScore += legalScore * this.weights.legalIssues;
-
-    // Company Age Score (0-100)
-    const ageScore = this.calculateAgeScore(supplier.openingDate);
-    totalScore += ageScore * this.weights.companyAge;
-
-    // Company Size Score (0-100)
-    const sizeScore = this.calculateSizeScore(supplier.companySize);
-    totalScore += sizeScore * this.weights.companySize;
-
-    // Risk Compliance Score (0-100)
-    const riskScore = this.calculateRiskComplianceScore(analysis.riskAnalysis);
-    totalScore += riskScore * this.weights.riskCompliance;
-
-    // Ensure score is between 0 and 100
-    return Math.round(Math.max(0, Math.min(100, totalScore)));
+    return Math.round(Math.max(0, Math.min(100, finalScore)));
   }
 
-  private calculateRiskComplianceScore(riskAnalysis: RiskAnalysisData | null): number {
-    if (!riskAnalysis) return 50; // Neutral score if no risk analysis available
-    
-    let score = riskAnalysis.complianceScore;
-    
-    // Apply penalties for specific risk factors
-    if (riskAnalysis.complianceChecks.sanctionList) {
-      score -= 30; // Major penalty for sanctions
-    }
-    
-    if (riskAnalysis.complianceChecks.pep) {
-      score -= 20; // Penalty for politically exposed persons
-    }
-    
-    if (riskAnalysis.complianceChecks.workSlavery) {
-      score -= 40; // Severe penalty for labor violations
-    }
-    
-    if (riskAnalysis.complianceChecks.debtorList) {
-      score -= 15; // Penalty for debt issues
-    }
-    
-    // Penalty based on number of legal processes
-    score -= Math.min(riskAnalysis.complianceChecks.legalProcesses * 2, 20);
-    
-    // Apply risk factor penalties
-    score -= Math.min(riskAnalysis.riskFactors.length * 5, 25);
-    
-    return Math.max(0, Math.min(100, score));
+  classification(score: number, analysis: any) {
+    const flags = analysis.riskAnalysis?.complianceChecks;
+    if (score < 50 && (analysis.financialHealth?.isBankrupt || analysis.financialHealth?.judicialRecovery ||
+      flags?.ceis || flags?.cnep || flags?.workSlavery ||
+      ['INAPTA','BAIXADA','NULA'].includes(analysis.cadastralStatus?.status))) return 'rejected';
+    if (analysis.cadastralStatus?.assessment?.incomplete) return 'inconclusive';
+    return score >= 80 ? 'approved' : score >= 50 ? 'attention' : 'rejected';
   }
 
   private calculateCadastralScore(supplier: Supplier, cadastralStatus: any): number {
     let score = 100;
 
-    // Legal Status
-    if (supplier.legalStatus === 'ATIVA') {
-      score += 0;
-    } else if (supplier.legalStatus === 'SUSPENSA') {
-      score -= 30;
-    } else if (supplier.legalStatus === 'INAPTA') {
-      score -= 50;
-    } else if (supplier.legalStatus === 'BAIXADA') {
-      score -= 100;
-    }
+    const legalStatus = String(supplier.legalStatus || '').toUpperCase().trim();
+    const legalSituation = String(supplier.legalSituation || '').toUpperCase().trim();
 
-    // Legal Situation
-    if (supplier.legalSituation === 'REGULAR') {
+    if (legalStatus === 'ATIVA') {
       score += 0;
-    } else {
+    } else if (legalStatus === 'SUSPENSA') {
+      score -= 30;
+    } else if (legalStatus === 'INAPTA') {
+      score -= 60;
+    } else if (legalStatus === 'BAIXADA' || legalStatus === 'NULA') {
+      score -= 100;
+    } else if (legalStatus.includes('RECUPERA')) {
       score -= 40;
     }
 
-    // Additional cadastral checks
+    if (legalSituation && legalSituation !== legalStatus && legalSituation !== 'REGULAR' && legalSituation !== 'ATIVA') {
+      score -= 40;
+    }
+
     if (cadastralStatus?.situation === 'IRREGULAR') {
       score -= 25;
     }
 
-    return Math.max(0, score);
-  }
-
-  private calculateFinancialScore(financialHealth: any): number {
-    if (!financialHealth) return 50; // Neutral score if no data
-
-    let score = 100;
-
-    // Protests
-    const protests = financialHealth.protests || [];
-    score -= protests.length * 15; // -15 per protest
-
-    // Bankruptcies
-    const bankruptcies = financialHealth.bankruptcies || [];
-    score -= bankruptcies.length * 50; // -50 per bankruptcy
-
-    // Judicial Recovery - severe penalty
-    if (financialHealth.judicialRecovery) {
-      score -= 50; // Increased penalty for judicial recovery
-      console.log('⚠️ Judicial recovery detected - severe score penalty applied');
-    }
-
-    // Serasa Score (if available)
-    if (financialHealth.serasaScore) {
-      const serasaScore = financialHealth.serasaScore;
-      if (serasaScore >= 800) {
-        score += 10;
-      } else if (serasaScore >= 600) {
-        score += 0;
-      } else if (serasaScore >= 400) {
-        score -= 20;
-      } else {
-        score -= 40;
-      }
-    }
-
-    return Math.max(0, score);
-  }
-
-  private calculateCertificatesScore(certificates: any): number {
-    if (!certificates) return 50; // Neutral score if no data
-
-    let score = 100;
-    const certificateTypes = ['federal', 'state', 'municipal', 'labor'];
-
-    for (const type of certificateTypes) {
-      const cert = certificates[type];
-      if (!cert) {
-        score -= 25; // Missing certificate
-        continue;
-      }
-
-      if (cert.status === 'valid') {
-        // Check expiry date
-        const expiryDate = new Date(cert.expiryDate);
-        const now = new Date();
-        const daysUntilExpiry = Math.floor((expiryDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
-
-        if (daysUntilExpiry < 0) {
-          score -= 20; // Expired
-        } else if (daysUntilExpiry < 30) {
-          score -= 10; // Expiring soon
-        }
-      } else if (cert.status === 'expiring') {
-        score -= 10;
-      } else if (cert.status === 'invalid' || cert.status === 'expired') {
-        score -= 20;
-      }
+    const sintegraSituacao = String(cadastralStatus?.sintegra?.situacaoCadastral || '');
+    if (/inabilitad|suspens|baixad|cassad|irregular|cancelad|nula/i.test(sintegraSituacao)) {
+      score -= 15;
     }
 
     return Math.max(0, score);
@@ -227,14 +198,13 @@ class ScoringService {
   }
 
   private calculateSizeScore(companySize: string | null): number {
-    const sizeScores: { [key: string]: number } = {
-      'GRANDE': 100,
-      'MEDIO': 80,
-      'PEQUENO': 60,
-      'MICRO': 40,
-    };
-
-    return sizeScores[companySize || ''] || 50;
+    const upper = String(companySize || '').toUpperCase().trim();
+    if (!upper) return 50;
+    if (upper.includes('GRANDE') || upper.includes('DEMAIS')) return 100;
+    if (upper.includes('MEDIO') || upper.includes('MÉDIO')) return 80;
+    if (upper.includes('PEQUEN') || upper.includes('EPP')) return 60;
+    if (upper.includes('MICRO') || upper === 'ME') return 40;
+    return 50;
   }
 
   getScoreClassification(score: number): string {

@@ -1,7 +1,7 @@
 export const PLANS = {
     free: {
         name: "Gratuito",
-        price: 1.00,
+        price: 0,
         limit: 10,
         features: [
             "10 validações/mês",

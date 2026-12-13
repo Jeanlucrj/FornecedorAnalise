@@ -9,6 +9,7 @@ import { PLANS } from "@shared/plans";
 import CheckoutDialog from "@/components/CheckoutDialog";
 import { useState, useEffect } from "react";
 import { useToast } from "@/hooks/use-toast";
+import { apiRequest, queryClient } from "@/lib/queryClient";
 
 export default function Pricing() {
     const [, setLocation] = useLocation();
@@ -74,7 +75,27 @@ export default function Pricing() {
     ];
 
     const handleSelectPlan = async (planId: string) => {
-        // Agora todos os planos exigem pagamento, inclusive o "Teste" (R$ 1,00)
+        if (planId === 'free') {
+            if (!user) {
+                setLocation('/register');
+                return;
+            }
+            try {
+                await apiRequest('POST', '/api/upgrade', { plan: 'free' });
+                await queryClient.invalidateQueries({ queryKey: ['/api/auth/user'] });
+                toast({
+                    title: 'Plano Gratuito ativado',
+                    description: 'Seu plano foi alterado para Gratuito sem cobrança.',
+                });
+            } catch (error: any) {
+                toast({
+                    title: 'Erro ao alterar plano',
+                    description: error?.message || 'Não foi possível alterar para o plano Gratuito.',
+                    variant: 'destructive',
+                });
+            }
+            return;
+        }
         setSelectedPlanId(planId);
         setCheckoutOpen(true);
     };
@@ -121,8 +142,12 @@ export default function Pricing() {
 
                                     <CardContent className="flex-1 text-center">
                                         <div className="mb-6">
-                                            <span className="text-4xl font-extrabold text-foreground">R$ {plan.price}</span>
-                                            <span className="text-muted-foreground ml-1">/mês</span>
+                                            <span className="text-4xl font-extrabold text-foreground">
+                                                {plan.price === 0 ? 'Grátis' : `R$ ${plan.price}`}
+                                            </span>
+                                            {plan.price > 0 && (
+                                                <span className="text-muted-foreground ml-1">/mês</span>
+                                            )}
                                         </div>
 
                                         <ul className="space-y-4 text-left mb-6">

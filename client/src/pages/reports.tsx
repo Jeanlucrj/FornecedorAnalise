@@ -133,6 +133,92 @@ export default function Reports() {
     }, 500);
   }
 
+  const handleExportExcel = () => {
+    if (!validations || validations.length === 0) {
+      toast({
+        title: "Nenhum Dado",
+        description: "Não há validações para exportar.",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    const csvEscape = (value: any) => {
+      const str = String(value ?? "").replace(/"/g, '""');
+      return `"${str}"`;
+    };
+
+    const headers = [
+      "Empresa",
+      "CNPJ",
+      "Tipo",
+      "Score",
+      "Status",
+      "Data",
+      "Situacao_RF",
+      "Certidao_Federal",
+      "Certidao_Estadual",
+      "Certidao_Municipal",
+      "Certidao_Trabalhista",
+      "Certidao_FGTS",
+      "Simples_Nacional",
+      "IBAMA",
+    ];
+
+    const rows = validations.map((item: any) => {
+      const val = item.validation || {};
+      const sup = item.supplier || {};
+      const certs = val.certificates || {};
+      const simples = val.cadastralStatus?.simplesNacional;
+      const ibama = val.riskAnalysis?.esg?.ibama;
+      const simplesText = !simples
+        ? "N/D"
+        : simples.unverified
+          ? "Não verificado"
+          : simples.optanteMei
+            ? "MEI"
+            : simples.optanteSimples
+              ? "Optante"
+              : "Não optante";
+
+      return [
+        sup.companyName || "",
+        sup.cnpj || "",
+        val.analysisType === "quick" ? "Rápida" : "Completa",
+        val.score ?? "",
+        val.status || "",
+        val.createdAt ? new Date(val.createdAt).toLocaleDateString("pt-BR") : "",
+        sup.legalStatus || "",
+        certs.federal?.status || "",
+        certs.state?.status || "",
+        certs.municipal?.status || "",
+        certs.labor?.status || "",
+        certs.fgts?.status || "",
+        simplesText,
+        ibama?.status || "",
+      ]
+        .map(csvEscape)
+        .join(";");
+    });
+
+    const csvContent = "\uFEFF" + [headers.join(";"), ...rows].join("\r\n");
+    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+    const url = window.URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    const date = new Date().toISOString().split("T")[0];
+    link.download = `relatorio-fornecedores-${date}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.URL.revokeObjectURL(url);
+
+    toast({
+      title: "Excel (CSV) Exportado",
+      description: `${validations.length} registro(s) exportado(s) com sucesso.`,
+    });
+  };
+
   const handleExportAll = async () => {
     if (!validations || validations.length === 0) {
       toast({
@@ -270,14 +356,25 @@ export default function Reports() {
             </p>
           </div>
         </div>
-        <Button
-          onClick={handleExportAll}
-          disabled={!validations || validations.length === 0}
-          data-testid="button-export-all-reports"
-        >
-          <Download className="w-4 h-4 mr-2" />
-          Exportar Tudo
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            onClick={handleExportExcel}
+            disabled={!validations || validations.length === 0}
+            data-testid="button-export-excel"
+          >
+            <Download className="w-4 h-4 mr-2" />
+            Exportar Excel (CSV)
+          </Button>
+          <Button
+            onClick={handleExportAll}
+            disabled={!validations || validations.length === 0}
+            data-testid="button-export-all-reports"
+          >
+            <Download className="w-4 h-4 mr-2" />
+            Exportar Tudo
+          </Button>
+        </div>
       </div>
 
       {/* Statistics Cards */}

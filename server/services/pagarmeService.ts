@@ -1,18 +1,8 @@
 import { Client, OrdersController } from '@pagarme/pagarme-nodejs-sdk';
-import fs from 'fs';
 
 // Pagar.me Service - Production Keys Required
-const LOG_FILE = 'C:\\Users\\User\\.gemini\\antigravity\\scratch\\FornecedorFlow\\FornecedorFlow\\pagarme_debug.txt';
-
-const logToFile = (message: string, data?: any) => {
-    const logEntry = `[${new Date().toISOString()}] ${message} ${data ? JSON.stringify(data, null, 2) : ''}\n`;
-    console.log(`#################### PAGARME DEBUG: ${message} ####################`);
-    if (data) console.log(JSON.stringify(data, null, 2));
-    try {
-        fs.appendFileSync(LOG_FILE, logEntry);
-    } catch (e) {
-        console.error("Failed to write to log file:", e);
-    }
+const logMetadata = (message: string, data?: Record<string, unknown>) => {
+    console.log(`[PAGARME] ${message}`, data ? JSON.stringify(data) : '');
 };
 
 export class PagarmeService {
@@ -134,8 +124,7 @@ export class PagarmeService {
             metadata: metadata || {},
         };
 
-        console.log("!!! PAGARME REQUEST START !!!");
-        console.log(JSON.stringify(payload, null, 2));
+        logMetadata('Prepared order request', { paymentMethod, amount: Math.round(amount), plan: metadata?.plan });
 
         if (paymentMethod === 'pix') {
             // Ensure amount is at least 100 cents (R$ 1.00)
@@ -221,46 +210,36 @@ export class PagarmeService {
         }
 
         try {
-            const logData = { customer_email: customer.email, method: paymentMethod, amount };
             const { ordersController } = this.getControllers();
 
-            logToFile(`Creating order`, logData);
-            logToFile(`Order Payload`, payload);
+            logMetadata('Creating order', { paymentMethod, amount: Math.round(amount), plan: metadata?.plan });
 
             const { result } = await ordersController.createOrder(payload);
-            logToFile(`Order result`, result);
+            logMetadata('Order created', { orderId: result.id, status: result.status, paymentMethod });
 
-            // Detailed charge logging if it failed
+            // Detailed charge logging if it failed (gateway message only, no PII/card data)
             if (result.status === 'failed' && result.charges?.[0]?.lastTransaction) {
-                logToFile(`Charge failure details`, result.charges[0].lastTransaction.gatewayResponse);
+                logMetadata('Charge failure details', {
+                    orderId: result.id,
+                    gatewayResponse: result.charges[0].lastTransaction.gatewayResponse,
+                });
             }
 
-            // Extra logging for PIX payments
+            // Extra logging for PIX payments (non-sensitive status only)
             if (paymentMethod === 'pix') {
-                console.log('[PAGARME PIX] Order ID:', result.id);
-                console.log('[PAGARME PIX] Order Status:', result.status);
-                console.log('[PAGARME PIX] Charges:', JSON.stringify(result.charges, null, 2));
-
                 const charge = result.charges?.[0];
-                if (charge) {
-                    const lastTx = charge.lastTransaction || (charge as any).last_transaction;
-                    console.log('[PAGARME PIX] Last Transaction:', JSON.stringify(lastTx, null, 2));
-
-                    if (lastTx) {
-                        console.log('[PAGARME PIX] QR Code URL:', lastTx.qrCodeUrl || lastTx.qr_code_url || 'NOT FOUND');
-                        console.log('[PAGARME PIX] QR Code:', lastTx.qrCode || lastTx.qr_code || 'NOT FOUND');
-                    }
-                }
+                const lastTx = charge?.lastTransaction || (charge as any)?.last_transaction;
+                logMetadata('PIX order status', {
+                    orderId: result.id,
+                    status: result.status,
+                    hasQrCode: !!(lastTx?.qrCode || lastTx?.qr_code || lastTx?.qrCodeUrl || lastTx?.qr_code_url),
+                });
             }
 
             return result;
         } catch (error: any) {
-            console.error("!!! PAGARME ERROR !!!");
-            const errorBody = error.response?.data || error;
-            logToFile(`API Error`, errorBody);
-            console.error('[PAGARME ERROR] Full error:', JSON.stringify(errorBody, null, 2));
-            console.error('[PAGARME ERROR] Error message:', error.message);
-            console.error('[PAGARME ERROR] Error stack:', error.stack);
+            const errorBody = error.response?.data || error.message;
+            logMetadata('API error', { error: typeof errorBody === 'string' ? errorBody : errorBody?.message || 'Unknown Pagar.me error' });
             throw error;
         }
     }

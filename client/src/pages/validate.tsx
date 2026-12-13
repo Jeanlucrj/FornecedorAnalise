@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { useLocation } from "wouter";
 import { useAuth } from "@/hooks/useAuth";
 import { useToast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";
@@ -9,6 +10,7 @@ import AnalysisResults from "@/components/validation/analysis-results";
 import { ArrowLeft } from "lucide-react";
 
 export default function Validate() {
+  const [, setLocation] = useLocation();
   const { toast } = useToast();
   const { isAuthenticated, isLoading } = useAuth();
   const [validationResult, setValidationResult] = useState(null);
@@ -18,16 +20,16 @@ export default function Validate() {
   useEffect(() => {
     if (!isLoading && !isAuthenticated) {
       toast({
-        title: "Unauthorized",
-        description: "You are logged out. Logging in again...",
+        title: "Sessão expirada",
+        description: "Você foi desconectado. Faça login novamente.",
         variant: "destructive",
       });
-      setTimeout(() => {
-        window.location.href = "/";
+      const timer = setTimeout(() => {
+        setLocation("/");
       }, 500);
-      return;
+      return () => clearTimeout(timer);
     }
-  }, [isAuthenticated, isLoading, toast]);
+  }, [isAuthenticated, isLoading, toast, setLocation]);
 
   if (isLoading) {
     return (
@@ -54,7 +56,7 @@ export default function Validate() {
             <div className="mb-8">
               <div className="flex items-center space-x-4 mb-4">
                 <Button
-                  onClick={() => window.location.href = '/'}
+                  onClick={() => setLocation('/')}
                   data-testid="button-back-home"
                 >
                   <ArrowLeft className="w-4 h-4 mr-2" />

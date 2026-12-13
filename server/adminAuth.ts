@@ -147,8 +147,8 @@ router.get('/api/admin/auth/check', async (req, res) => {
   res.json({ authenticated: false });
 });
 
-// Create admin (only for initial setup - should be protected or removed in production)
-router.post('/api/admin/create', async (req, res) => {
+// Create admin (requires existing authenticated admin)
+router.post('/api/admin/create', isAdminAuthenticated, async (req, res) => {
   try {
     const { username, password, email } = req.body;
 

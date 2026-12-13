@@ -52,111 +52,38 @@ app.get("/api/ping", (_req, res) => {
   res.json({ status: "ok", timestamp: new Date().toISOString() });
 });
 
-// Test user creation endpoint (TEMPORARY - REMOVE AFTER TESTING)
-app.get("/api/create-test-user", async (req, res) => {
-  try {
-    const { db } = await import("../server/db.js");
-    const { users } = await import("../shared/schema.js");
-    const { scrypt, randomBytes } = await import("node:crypto");
-    const { promisify } = await import("node:util");
-
-    const scryptAsync = promisify(scrypt);
-    const hashPassword = async (password: string) => {
-      const salt = randomBytes(16).toString("hex");
-      const buf = (await scryptAsync(password, salt, 64)) as Buffer;
-      return `${buf.toString("hex")}.${salt}`;
-    };
-
-    const testEmail = "teste@fornecedorflow.com";
-    const testPassword = "Teste123!";
-
-    // Check if exists
-    const existing = await db.query.users.findFirst({
-      where: (users, { eq }) => eq(users.email, testEmail)
-    });
-
-    if (existing) {
-      return res.json({
-        status: "exists",
-        message: "Usuário de teste já existe",
-        credentials: {
-          email: testEmail,
-          password: testPassword,
-        }
-      });
-    }
-
-    // Create user
-    const hashedPassword = await hashPassword(testPassword);
-    const [newUser] = await db.insert(users).values({
-      email: testEmail,
-      password: hashedPassword,
-      firstName: "Usuário",
-      lastName: "Teste",
-      plan: "free",
-      apiUsage: 0,
-      apiLimit: 10,
-      notificationsEnabled: true,
-      autoRefreshEnabled: false,
-      monitoringFrequency: "daily",
-      emailNotifications: false,
-      whatsappNotifications: false,
-    }).returning();
-
-    return res.json({
-      status: "created",
-      message: "Usuário de teste criado com sucesso!",
-      credentials: {
-        email: testEmail,
-        password: testPassword,
-      },
-      userId: newUser.id
-    });
-  } catch (error: any) {
-    return res.status(500).json({
-      status: "error",
-      message: error.message,
-      stack: error.stack
-    });
-  }
-});
-
 // Diagnostic route
-app.get("/api/health", async (req, res) => {
-  const diagnostics = {
-    databaseUrlSet: !!process.env.DATABASE_URL,
-    databaseUrlPrefix: process.env.DATABASE_URL?.substring(0, 20) + '...',
-    sessionSecretSet: !!process.env.SESSION_SECRET,
-    nodeEnv: process.env.NODE_ENV,
-    nodeVersion: process.version,
-    timestamp: new Date().toISOString(),
-    allEnvKeys: Object.keys(process.env).filter(k => !k.includes('VERCEL')).sort(),
-  };
+app.get("/api/health", async (_req, res) => {
+  const timestamp = new Date().toISOString();
+  const databaseUrlSet = !!process.env.DATABASE_URL;
 
   if (!process.env.DATABASE_URL) {
     return res.status(500).json({
       status: "error",
-      message: "DATABASE_URL is not set in Vercel environment variables.",
-      diagnostics
+      database: "disconnected",
+      databaseUrlSet,
+      message: "DATABASE_URL is not configured.",
+      timestamp,
     });
   }
 
   try {
     const { pool: dbPool } = await import("../server/db.js");
-    const result = await dbPool`SELECT 1 as connected`;
+    await dbPool`SELECT 1 as connected`;
     return res.json({
       status: "ok",
       database: "connected",
-      diagnostics,
-      result
+      databaseUrlSet,
+      timestamp,
     });
   } catch (error: any) {
     console.error("Health check DB error:", error);
     return res.status(500).json({
       status: "error",
-      message: "Database connection failed: " + (error.message || String(error)),
-      diagnostics,
-      hint: "Check if the database is reachable and the credentials are correct. If you see ENETUNREACH, try adding NODE_OPTIONS=--dns-result-order=ipv4first to Vercel env vars."
+      database: "disconnected",
+      databaseUrlSet,
+      message: "Database connection failed.",
+      timestamp,
     });
   }
 });

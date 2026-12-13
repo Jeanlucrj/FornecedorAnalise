@@ -1,5 +1,8 @@
 import { useState, useEffect } from "react";
+import { useLocation } from "wouter";
 import { useQuery, useMutation } from "@tanstack/react-query";
+import Navbar from "@/components/layout/navbar";
+import Sidebar from "@/components/layout/sidebar";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -11,6 +14,7 @@ import { ArrowLeft, User, Save } from "lucide-react";
 import { isUnauthorizedError } from "@/lib/authUtils";
 
 export default function ProfilePage() {
+    const [, setLocation] = useLocation();
     const { toast } = useToast();
     const { data: user, isLoading, error } = useQuery<any>({
         queryKey: ["/api/auth/user"],
@@ -39,12 +43,19 @@ export default function ProfilePage() {
         }
     }, [user]);
 
-    // Handle unauthorized error
-    if (error && isUnauthorizedError(error as Error)) {
-        if (!isLoading && !user) {
-            window.location.href = "/";
+    // Handle unauthorized error safely inside useEffect
+    useEffect(() => {
+        if (error && isUnauthorizedError(error as Error)) {
+            toast({
+                title: "Sessão expirada",
+                description: "Você foi desconectado. Faça login novamente.",
+                variant: "destructive",
+            });
+            if (!isLoading && !user) {
+                setLocation("/");
+            }
         }
-    }
+    }, [error, isLoading, user, toast, setLocation]);
 
     const updateProfileMutation = useMutation({
         mutationFn: async (userData: any) => {
@@ -81,20 +92,31 @@ export default function ProfilePage() {
     };
 
     const handleGoBack = () => {
-        window.location.href = "/";
+        setLocation("/");
     };
 
     if (isLoading) {
         return (
-            <div className="p-6 space-y-6">
-                <Skeleton className="h-10 w-48" />
-                <Skeleton className="h-[400px] w-full max-w-2xl" />
+            <div className="min-h-screen bg-background">
+                <Navbar />
+                <div className="flex pt-16">
+                    <Sidebar />
+                    <main className="flex-1 lg:ml-64 p-6 space-y-6">
+                        <Skeleton className="h-10 w-48" />
+                        <Skeleton className="h-[400px] w-full max-w-2xl" />
+                    </main>
+                </div>
             </div>
         );
     }
 
     return (
-        <div className="p-6 space-y-6" data-testid="profile-page">
+        <div className="min-h-screen bg-background">
+            <Navbar />
+            <div className="flex pt-16">
+                <Sidebar />
+                <main className="flex-1 lg:ml-64 transition-all duration-300">
+                    <div className="p-6 space-y-6" data-testid="profile-page">
             <div className="flex items-center justify-between">
                 <div className="flex items-center space-x-4">
                     <Button variant="outline" size="sm" onClick={handleGoBack}>
@@ -204,6 +226,9 @@ export default function ProfilePage() {
                         </div>
                     </CardContent>
                 </Card>
+            </div>
+                    </div>
+                </main>
             </div>
         </div>
     );

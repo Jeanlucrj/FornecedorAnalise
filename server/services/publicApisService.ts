@@ -33,52 +33,84 @@ export interface PublicCnpjData {
   capitalSocial: number;
   porte: string;
   naturezaJuridica: string;
+  situacaoEspecial?: string;
   isJudicialRecovery: boolean;
   source: string;
 }
 
 class PublicApisService {
   private rateLimitDelay = 12000; // 12 segundos entre requisições para respeitar limites
+  private cache = new Map<string, { data: PublicCnpjData; expiresAt: number }>();
+  private inFlight = new Map<string, Promise<PublicCnpjData | null>>();
+  private readonly cacheTtlMs = 5 * 60 * 1000; // 5 minutes
 
   async getCnpjData(cnpj: string): Promise<PublicCnpjData | null> {
     const cleanCnpj = cnpj.replace(/\D/g, '');
+    if (!cleanCnpj) return null;
 
-    // Estratégia de fallback com múltiplas APIs gratuitas
-
-    // 1. Tentar OpenCNPJ API primeiro (50 req/s, sem autenticação, open source)
-    try {
-      console.log('🔍 Trying OpenCNPJ API...');
-      const openCnpjData = await this.getOpenCnpjData(cleanCnpj);
-      if (openCnpjData) return openCnpjData;
-    } catch (error) {
-      console.warn('❌ OpenCNPJ API failed:', error);
+    const cached = this.cache.get(cleanCnpj);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.data;
     }
 
-    // 2. Tentar BrasilAPI (API brasileira consolidada, open source)
+    const existingPromise = this.inFlight.get(cleanCnpj);
+    if (existingPromise) {
+      return existingPromise;
+    }
+
+    const fetchPromise = this.fetchCnpjDataWithFallback(cleanCnpj)
+      .then((data) => {
+        if (data) {
+          this.cache.set(cleanCnpj, {
+            data,
+            expiresAt: Date.now() + this.cacheTtlMs,
+          });
+        }
+        return data;
+      })
+      .finally(() => {
+        this.inFlight.delete(cleanCnpj);
+      });
+
+    this.inFlight.set(cleanCnpj, fetchPromise);
+    return fetchPromise;
+  }
+
+  private async fetchCnpjDataWithFallback(cleanCnpj: string): Promise<PublicCnpjData | null> {
+    // 1. BrasilAPI primeiro (estável e open source)
     try {
       console.log('🔍 Trying BrasilAPI...');
       const brasilApiData = await this.getBrasilApiData(cleanCnpj);
       if (brasilApiData) return brasilApiData;
-    } catch (error) {
-      console.warn('❌ BrasilAPI failed:', error);
+    } catch (error: any) {
+      console.warn('❌ BrasilAPI failed:', error?.message || error);
     }
 
-    // 3. Tentar CNPJá API (5-10 req/min)
+    // 2. Fallback: OpenCNPJ API
+    try {
+      console.log('🔍 Trying OpenCNPJ API...');
+      const openCnpjData = await this.getOpenCnpjData(cleanCnpj);
+      if (openCnpjData) return openCnpjData;
+    } catch (error: any) {
+      console.warn('❌ OpenCNPJ API failed:', error?.response?.status || error?.message || error);
+    }
+
+    // 3. Fallback: CNPJá API (5-10 req/min)
     try {
       console.log('🔍 Trying CNPJá API...');
       const cnpjaData = await this.getCnpjaData(cleanCnpj);
       if (cnpjaData) return cnpjaData;
-    } catch (error) {
-      console.warn('❌ CNPJá API failed:', error);
+    } catch (error: any) {
+      console.warn('❌ CNPJá API failed:', error?.response?.status || error?.message || error);
     }
 
-    // 4. Fallback para ReceitaWS (3 req/min)
+    // 4. Fallback: ReceitaWS (3 req/min)
     try {
       console.log('🔍 Trying ReceitaWS...');
       const receitaData = await this.getReceitaWsData(cleanCnpj);
       if (receitaData) return receitaData;
-    } catch (error) {
-      console.warn('❌ ReceitaWS API failed:', error);
+    } catch (error: any) {
+      console.warn('❌ ReceitaWS API failed:', error?.response?.status || error?.message || error);
     }
 
     console.error('❌ All public APIs failed for CNPJ:', cleanCnpj);
@@ -105,9 +137,10 @@ class PublicApisService {
 
     // Detectar recuperação judicial
     const situacao = data.descricao_situacao_cadastral || '';
+    const situacaoEspecial = data.situacao_especial || '';
     const razaoSocial = data.razao_social || '';
     const socios = data.qsa || [];
-    const isJudicialRecovery = this.detectJudicialRecovery(situacao, razaoSocial, socios);
+    const isJudicialRecovery = this.detectJudicialRecovery(situacao, razaoSocial, socios, situacaoEspecial);
 
     return {
       cnpj: this.formatCnpj(cnpj),
@@ -139,6 +172,7 @@ class PublicApisService {
       capitalSocial: parseFloat(data.capital_social?.toString().replace(/[^\d,]/g, '').replace(',', '.') || '0'),
       porte: data.porte || '',
       naturezaJuridica: data.natureza_juridica || '',
+      situacaoEspecial,
       isJudicialRecovery,
       source: 'OpenCNPJ API',
     };
@@ -164,9 +198,10 @@ class PublicApisService {
 
     // Detectar recuperação judicial
     const situacao = data.descricao_situacao_cadastral || '';
+    const situacaoEspecial = data.situacao_especial || '';
     const razaoSocial = data.razao_social || '';
     const socios = data.qsa || [];
-    const isJudicialRecovery = this.detectJudicialRecovery(situacao, razaoSocial, socios);
+    const isJudicialRecovery = this.detectJudicialRecovery(situacao, razaoSocial, socios, situacaoEspecial);
 
     return {
       cnpj: this.formatCnpj(cnpj),
@@ -175,15 +210,17 @@ class PublicApisService {
       situacao: situacao,
       dataAbertura: data.data_inicio_atividade || '',
       endereco: {
-        logradouro: data.descricao_tipo_de_logradouro + ' ' + data.logradouro || '',
+        logradouro: [data.descricao_tipo_de_logradouro, data.logradouro].filter(Boolean).join(' ').trim(),
         numero: data.numero || '',
         bairro: data.bairro || '',
         municipio: data.municipio || '',
         uf: data.uf || '',
         cep: data.cep || '',
       },
-      telefones: data.ddd_telefone_1 ? [`(${data.ddd_telefone_1}) ${data.ddd_telefone_2 || data.ddd_telefone_1}`] : [],
-      emails: [],
+      telefones: [data.ddd_telefone_1, data.ddd_telefone_2]
+        .map((t: any) => String(t || '').trim())
+        .filter(Boolean),
+      emails: data.email ? [String(data.email).trim()] : [],
       cnae: {
         principal: {
           codigo: data.cnae_fiscal?.toString() || '',
@@ -201,6 +238,7 @@ class PublicApisService {
       capitalSocial: parseFloat(data.capital_social?.toString().replace(/[^\d,]/g, '').replace(',', '.') || '0'),
       porte: data.porte || '',
       naturezaJuridica: data.natureza_juridica || '',
+      situacaoEspecial,
       isJudicialRecovery,
       source: 'BrasilAPI',
     };
@@ -226,9 +264,10 @@ class PublicApisService {
 
     // Detectar recuperação judicial pela situação, nome da empresa e sócios
     const situacao = data.status?.text || '';
+    const situacaoEspecial = data.special?.text || '';
     const razaoSocial = data.company?.name || '';
     const socios = data.members || [];
-    const isJudicialRecovery = this.detectJudicialRecovery(situacao, razaoSocial, socios);
+    const isJudicialRecovery = this.detectJudicialRecovery(situacao, razaoSocial, socios, situacaoEspecial);
 
     return {
       cnpj: this.formatCnpj(cnpj),
@@ -263,6 +302,7 @@ class PublicApisService {
       capitalSocial: parseFloat(data.equity?.toString().replace(/[^\d,]/g, '').replace(',', '.') || '0'),
       porte: data.size?.acronym || '',
       naturezaJuridica: data.nature?.text || '',
+      situacaoEspecial,
       isJudicialRecovery,
       source: 'CNPJá API',
     };
@@ -287,9 +327,10 @@ class PublicApisService {
     
     // Detectar recuperação judicial pela situação, nome da empresa e sócios
     const situacao = data.situacao || '';
+    const situacaoEspecial = data.situacao_especial || '';
     const razaoSocial = data.nome || '';
     const socios = data.qsa || [];
-    const isJudicialRecovery = this.detectJudicialRecovery(situacao, razaoSocial, socios);
+    const isJudicialRecovery = this.detectJudicialRecovery(situacao, razaoSocial, socios, situacaoEspecial);
 
     return {
       cnpj: data.cnpj || this.formatCnpj(cnpj),
@@ -324,53 +365,58 @@ class PublicApisService {
       capitalSocial: parseFloat(data.capital_social?.replace(/[^\d,]/g, '').replace(',', '.') || '0'),
       porte: data.porte || '',
       naturezaJuridica: data.natureza_juridica || '',
+      situacaoEspecial,
       isJudicialRecovery,
       source: 'ReceitaWS',
     };
   }
 
-  private detectJudicialRecovery(situacao: string, razaoSocial?: string, socios?: Array<any>): boolean {
-    const situacaoLower = situacao.toLowerCase();
-    const razaoSocialLower = razaoSocial?.toLowerCase() || '';
-
-    // Palavras-chave que indicam recuperação judicial
-    const keywords = [
-      'recuperação judicial',
-      'recuperacao judicial',
-      'em recuperação',
-      'em recuperacao',
-      'rj',
-      'sob recuperação',
-      'sob recuperacao',
-      'judicial recovery'
+  detectJudicialRecovery(
+    situacao: string,
+    razaoSocial?: string,
+    socios?: Array<any>,
+    situacaoEspecial?: string
+  ): boolean {
+    const patterns = [
+      /\brecupera[cç][aã]o\s+judicial\b/i,
+      /\bem\s+recupera[cç][aã]o\b/i,
+      /\bsob\s+recupera[cç][aã]o\b/i,
+      /\bjudicial\s+recovery\b/i,
+      /\bem\s+rj\b/i,
+      /\(\s*rj\s*\)/i,
+      /\bfal[eê]ncia\b/i,
+      /\bmassa\s+falida\b/i,
     ];
 
-    // Verificar na situação cadastral
-    const foundInSituacao = keywords.some(keyword => situacaoLower.includes(keyword));
+    const matchesAny = (text?: string) => {
+      if (!text) return false;
+      return patterns.some((re) => re.test(text));
+    };
 
-    // Verificar no nome da empresa (razão social)
-    const foundInRazaoSocial = keywords.some(keyword => razaoSocialLower.includes(keyword));
+    const foundInSituacao = matchesAny(situacao);
+    const foundInSituacaoEspecial = matchesAny(situacaoEspecial);
+    const foundInRazaoSocial = matchesAny(razaoSocial);
 
-    // 🆕 VERIFICAR NOS SÓCIOS
     let foundInSocios = false;
-    let sociosComRJ: string[] = [];
+    const sociosComRJ: string[] = [];
 
     if (socios && Array.isArray(socios)) {
       for (const socio of socios) {
-        const nomeSocio = (socio.nome || socio.nome_socio || '').toLowerCase();
-        if (keywords.some(keyword => nomeSocio.includes(keyword))) {
+        const nomeSocio = socio.nome || socio.nome_socio || '';
+        if (matchesAny(nomeSocio)) {
           foundInSocios = true;
-          sociosComRJ.push(socio.nome || socio.nome_socio);
+          sociosComRJ.push(nomeSocio);
         }
       }
     }
 
     console.log(`🔍 Judicial recovery detection:
       - Situação: "${situacao}" -> ${foundInSituacao}
+      - Situação Especial: "${situacaoEspecial || ''}" -> ${foundInSituacaoEspecial}
       - Razão Social: "${razaoSocial}" -> ${foundInRazaoSocial}
       - Sócios em RJ: ${foundInSocios ? sociosComRJ.join(', ') : 'Nenhum'}`);
 
-    return foundInSituacao || foundInRazaoSocial || foundInSocios;
+    return foundInSituacao || foundInSituacaoEspecial || foundInRazaoSocial || foundInSocios;
   }
 
   private formatCnpj(cnpj: string): string {

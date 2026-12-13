@@ -9,6 +9,7 @@ import {
   Settings,
   TrendingUp,
   Crown,
+  Plug,
   X
 } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
@@ -19,6 +20,7 @@ const navigation = [
   { name: 'Validação Completa CNPJ', href: '/validate', icon: Search },
   { name: 'Histórico', href: '/history', icon: History },
   { name: 'Relatórios', href: '/reports', icon: BarChart3 },
+  { name: 'Integrações & ERP', href: '/integrations', icon: Plug },
   { name: 'Configurações', href: '/settings', icon: Settings },
 ];
 
@@ -71,7 +73,7 @@ export default function Sidebar() {
           </div>
 
           {/* Navigation */}
-          <div className="p-6">
+          <div className="px-3 py-5">
             <div className="space-y-1">
               {navigation.map((item) => {
                 const isActive = location === item.href;
@@ -80,7 +82,7 @@ export default function Sidebar() {
                     key={item.name}
                     variant="ghost"
                     className={cn(
-                      "w-full justify-start space-x-3 h-10",
+                      "w-full justify-start gap-3 px-3 h-10 overflow-hidden",
                       isActive
                         ? "bg-primary text-primary-foreground hover:bg-primary/90"
                         : "text-muted-foreground hover:text-foreground hover:bg-muted"
@@ -89,10 +91,11 @@ export default function Sidebar() {
                       setLocation(item.href);
                       handleCloseSidebar();
                     }}
+                    title={item.name}
                     data-testid={`nav-${item.name.toLowerCase().replace(' ', '-')}`}
                   >
-                    <item.icon className="h-5 w-5" />
-                    <span className="font-medium">{item.name}</span>
+                    <item.icon className="h-4 w-4 shrink-0" />
+                    <span className="text-sm font-medium truncate">{item.name}</span>
                   </Button>
                 );
               })}

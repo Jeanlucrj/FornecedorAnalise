@@ -83,12 +83,12 @@ export class AdminService {
 
       return {
         totalUsers,
-        usersByPlan: usersByPlan.reduce((acc, item) => {
+        usersByPlan: usersByPlan.reduce((acc: Record<string, number>, item: { plan: string | null; count: number }) => {
           acc[item.plan || 'unknown'] = item.count;
           return acc;
         }, {} as Record<string, number>),
         totalValidations,
-        validationsByStatus: validationsByStatus.reduce((acc, item) => {
+        validationsByStatus: validationsByStatus.reduce((acc: Record<string, number>, item: { status: string | null; count: number }) => {
           acc[item.status || 'unknown'] = item.count;
           return acc;
         }, {} as Record<string, number>),
@@ -356,6 +356,8 @@ export class AdminService {
     try {
       const planPrices: Record<string, number> = {
         free: 0,
+        basic: 147,
+        professional: 297,
         pro: 297,
         enterprise: 997,
       };
@@ -368,13 +370,13 @@ export class AdminService {
         .from(users)
         .groupBy(users.plan);
 
-      const revenueData = planCounts.map(item => ({
+      const revenueData = planCounts.map((item: { plan: string | null; count: number }) => ({
         plan: item.plan || 'unknown',
         users: item.count,
         revenue: (planPrices[item.plan || 'free'] || 0) * item.count,
       }));
 
-      const totalRevenue = revenueData.reduce((sum, item) => sum + item.revenue, 0);
+      const totalRevenue = revenueData.reduce((sum: number, item: { revenue: number }) => sum + item.revenue, 0);
       const mrr = totalRevenue; // Monthly Recurring Revenue
 
       return {

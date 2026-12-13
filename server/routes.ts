@@ -1,18 +1,23 @@
 import type { Express } from "express";
 import { createServer, type Server } from "http";
+import crypto from "node:crypto";
 import { storage } from "./storage.js";
-import { setupAuth, isAuthenticated } from "./auth.js";
+import { setupAuth, isAuthenticated, sanitizeUser } from "./auth.js";
 import { cnpjService } from "./services/cnpjService.js";
 import { scoringService } from "./services/scoringService.js";
 import { reportService } from "./services/reportService.js";
 import { marketDataService } from "./services/marketDataService.js";
 import { NotificationService } from "./services/notificationService.js";
 import { db } from "./db.js";
-import { insertValidationSchema, insertSupplierSchema, activityLogs } from "../shared/schema.js";
+import { insertValidationSchema, insertSupplierSchema, activityLogs, validations } from "../shared/schema.js";
 import { PLANS } from "../shared/plans.js";
 import { z } from "zod";
 import { adminAuthRouter } from "./adminAuth.js";
 import { adminRoutes } from "./adminRoutes.js";
+import { integrationRoutes } from "./integrationRoutes.js";
+import { publicApiV1Routes } from "./publicApiV1Routes.js";
+import { dispatchValidationEvents } from "./services/integrationDispatcher.js";
+import { categorizeByCNAE } from "./utils/cnae.js";
 import { pagarmeService } from "./services/pagarmeService.js";
 import { eq } from "drizzle-orm";
 
@@ -27,31 +32,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
     return res.status(401).json({ message: "Unauthorized" });
   };
-
-  // Debug market data route
-  app.get("/api/debug-market", async (req: any, res) => {
-    try {
-      const cnpj = req.query.cnpj as string || "16614075000100";
-      const name = req.query.name as string || "DIRECIONAL";
-      const nature = req.query.nature as string || "Sociedade Anônima Aberta";
-
-      console.log(`🔍 [DEBUG ENDPOINT] Testing market data for ${name} (${cnpj})`);
-      marketDataService.clearRecentLogs();
-      const data = await marketDataService.getMarketData(name, cnpj, nature);
-
-      res.json({
-        input: { name, cnpj, nature },
-        result: data,
-        logs: marketDataService.getRecentLogs(),
-        env: {
-          hasBrapiToken: !!process.env.BRAPI_API_KEY,
-          hasHgBrasilKey: !!process.env.HG_BRASIL_API_KEY
-        }
-      });
-    } catch (error: any) {
-      res.status(500).json({ error: error.message });
-    }
-  });
 
   // CNPJ validation route
   app.post("/api/validate", isAuthenticated, async (req: any, res) => {
@@ -81,8 +61,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // For quick analysis, skip heavy data sources (financial, certificates, legal, compliance)
       const analysis = analysisType === 'quick'
-        ? await cnpjService.getQuickAnalysis(cnpj)
-        : await cnpjService.getComprehensiveAnalysis(cnpj);
+        ? await cnpjService.getQuickAnalysis(cnpj, supplierData)
+        : await cnpjService.getComprehensiveAnalysis(cnpj, supplierData);
 
       // Calculate risk score
       const score = scoringService.calculateRiskScore(supplierData as any, analysis);
@@ -139,24 +119,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
         });
       }
 
-      // Store partners if available
-      if (supplierData.partners && supplierData.partners.length > 0) {
-        for (const partnerData of supplierData.partners) {
-          await storage.createPartner({
-            supplierId: supplier.id,
-            name: partnerData.name,
-            cpfCnpj: partnerData.cpfCnpj,
-            qualification: partnerData.qualification,
-            sharePercentage: partnerData.sharePercentage?.toString(),
-            entryDate: partnerData.entryDate,
-          });
-        }
-      }
+      // Replace partners cleanly (deduplicated by name) to avoid duplicates on revalidation
+      const seenPartnerNames = new Set<string>();
+      const partnerRecords = (supplierData.partners || [])
+        .filter((partnerData) => {
+          const normalized = (partnerData.name || "").trim().toUpperCase();
+          if (!normalized || seenPartnerNames.has(normalized)) return false;
+          seenPartnerNames.add(normalized);
+          return true;
+        })
+        .map((partnerData) => ({
+          supplierId: supplier.id,
+          name: partnerData.name,
+          cpfCnpj: partnerData.cpfCnpj,
+          qualification: partnerData.qualification,
+          sharePercentage: partnerData.sharePercentage?.toString(),
+          entryDate: partnerData.entryDate,
+        }));
+      await storage.replacePartnersForSupplier(supplier.id, partnerRecords);
 
       // Determine validation status
-      let status = 'rejected';
-      if (score >= 80) status = 'approved';
-      else if (score >= 50) status = 'attention';
+      const status = scoringService.classification(score, analysis);
 
       // Create validation record
       const validation = await storage.createValidation({
@@ -222,6 +205,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // Get partners for response
       const partners = await storage.getPartnersBySupplier(supplier.id);
+
+      dispatchValidationEvents(userId, validation, supplier, partners).catch((err) =>
+        console.error("Integration dispatch error:", err)
+      );
 
       res.json({
         validation,
@@ -448,7 +435,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.patch("/api/alerts/:id/read", isAuthenticated, async (req: any, res) => {
     try {
       const { id } = req.params;
-      const alert = await storage.markAlertAsRead(id);
+      const userId = req.session.userId;
+      const alert = await storage.markAlertAsRead(id, userId);
+      if (!alert) {
+        return res.status(404).json({ message: "Alerta não encontrado" });
+      }
       res.json(alert);
     } catch (error) {
       console.error("Error marking alert as read:", error);
@@ -456,7 +447,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Update user settings
+  // Update user settings (strict allowlist prevents mass assignment of plan/isAdmin/limits)
+  const updateUserAllowlistSchema = z.object({
+    firstName: z.string().trim().max(100).optional(),
+    lastName: z.string().trim().max(100).optional(),
+    document: z.string().trim().max(32).optional().nullable(),
+    phone: z.string().trim().max(32).optional().nullable(),
+    state: z.string().trim().max(16).optional().nullable(),
+    city: z.string().trim().max(100).optional().nullable(),
+    notificationsEnabled: z.boolean().optional(),
+    autoRefreshEnabled: z.boolean().optional(),
+    monitoringFrequency: z.enum(["daily", "weekly", "monthly"]).optional(),
+    emailNotifications: z.boolean().optional(),
+    whatsappNotifications: z.boolean().optional(),
+    notificationEmail: z.string().trim().email().optional().nullable().or(z.literal("")),
+    whatsappNumber: z.string().trim().max(32).optional().nullable(),
+  });
+
   app.patch("/api/users/:id", isAuthenticated, async (req: any, res) => {
     const { id } = req.params;
     const userId = req.session.userId;
@@ -468,16 +475,25 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
 
     try {
-      const updates = req.body;
+      const parsed = updateUserAllowlistSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ message: "Dados inválidos", errors: parsed.error.flatten() });
+      }
+
+      const updates: Record<string, any> = { ...parsed.data };
+      if (updates.notificationEmail === "") {
+        updates.notificationEmail = null;
+      }
+
       const user = await storage.updateUser(id, updates);
-      res.json(user);
+      res.json(sanitizeUser(user));
     } catch (error) {
       console.error("Error updating user settings:", error);
       res.status(500).json({ error: "Failed to update user settings" });
     }
   });
 
-  // Upgrade plan
+  // Downgrade to free plan only; paid upgrades require verified checkout
   app.post("/api/upgrade", isAuthenticated, async (req: any, res) => {
     try {
       const userId = req.session.userId;
@@ -488,6 +504,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
 
       const planInfo = PLANS[plan as keyof typeof PLANS];
+      if (planInfo.price > 0) {
+        return res.status(403).json({
+          message: "Upgrade de plano pago requer confirmação de pagamento via /api/checkout",
+        });
+      }
 
       const updatedUser = await storage.updateUser(userId, {
         plan: plan as any,
@@ -497,11 +518,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
         updatedAt: new Date()
       });
 
-      console.log(`User ${userId} upgraded to ${plan}. New limit: ${planInfo.limit}`);
-      res.json(updatedUser);
+      console.log(`User ${userId} switched to free plan (${plan}). Limit: ${planInfo.limit}`);
+      res.json(sanitizeUser(updatedUser));
     } catch (error) {
       console.error("Error upgrading plan:", error);
-      res.status(500).json({ message: "Erro ao realizar upgrade de plano" });
+      res.status(500).json({ message: "Erro ao alterar plano" });
     }
   });
 
@@ -512,7 +533,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { plan, paymentMethod, cardToken, cardData, customer } = req.body;
 
       console.log(`[CHECKOUT ROUTE] User: ${userId}, Plan: ${plan}, Method: ${paymentMethod}`);
-      console.log(`[CHECKOUT ROUTE] Body:`, JSON.stringify(req.body, null, 2));
 
       if (!plan || !PLANS[plan as keyof typeof PLANS]) {
         return res.status(400).json({ message: "Plano inválido" });
@@ -643,10 +663,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const userId = req.session.userId;
 
       const order = await pagarmeService.getOrder(id);
+      const metadata = (order.metadata || {}) as Record<string, any>;
+
+      if (!metadata.userId || String(metadata.userId) !== String(userId)) {
+        return res.status(403).json({ message: "Pedido não pertence ao usuário autenticado" });
+      }
 
       // If order is paid and user plan not updated yet, update it
-      if (order.status === 'paid' && order.metadata) {
-        const metadata = order.metadata as any;
+      if (order.status === 'paid' && metadata) {
         const plan = metadata.plan;
 
         if (plan && userId) {
@@ -676,62 +700,48 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // TEST ENDPOINT - Create PIX payment for debugging
-  app.post("/api/test-pix", isAuthenticated, async (req: any, res) => {
-    try {
-      const userId = req.session.userId;
-      const user = await storage.getUser(userId);
-
-      console.log('[TEST-PIX] User:', { id: userId, email: user?.email, firstName: user?.firstName });
-
-      const order = await pagarmeService.createOrder({
-        amount: 100, // R$ 1.00
-        paymentMethod: 'pix',
-        customer: {
-          name: user?.firstName || 'Teste',
-          email: user?.email || `teste${Date.now()}@fornecedorflow.com.br`,
-          cpf: req.body.cpf || '02966370769',
-        },
-        metadata: {
-          userId: userId.toString(),
-          plan: 'free',
-          planName: 'Teste',
-          test: 'true'
-        }
-      });
-
-      console.log('[TEST-PIX] Order created:', order.id);
-      const charge = order.charges?.[0] as any;
-      const tx = charge?.lastTransaction as any;
-
-      res.json({
-        success: true,
-        orderId: order.id,
-        status: order.status,
-        hasQrCode: !!(tx?.qrCode || tx?.qrCodeUrl),
-        qrCodeUrl: tx?.qrCodeUrl,
-        qrCode: tx?.qrCode ? tx.qrCode.substring(0, 50) + '...' : null,
-        fullResponse: order
-      });
-    } catch (error: any) {
-      console.error('[TEST-PIX] Error:', error);
-      console.error('[TEST-PIX] Error data:', JSON.stringify(error?.response?.data, null, 2));
-      res.status(500).json({
-        success: false,
-        error: error.message,
-        details: error?.response?.data || error,
-        stack: error.stack
-      });
-    }
-  });
-
   // Pagar.me Webhook endpoint for payment confirmations
   app.post("/api/webhooks/pagarme", async (req: any, res) => {
     try {
-      const event = req.body;
-      console.log('[WEBHOOK] Received Pagar.me webhook:', JSON.stringify(event, null, 2));
+      const webhookSecret = (process.env.PAGARME_WEBHOOK_SECRET || '').trim();
+      if (!webhookSecret) {
+        console.error('[WEBHOOK] PAGARME_WEBHOOK_SECRET is not configured');
+        return res.status(503).json({ message: "Webhook verification not configured" });
+      }
 
-      // Validate webhook authenticity (you should verify signature in production)
+      const signatureHeader = String(
+        req.headers['x-hub-signature-256'] ||
+        req.headers['x-pagarme-signature'] ||
+        req.headers['x-webhook-secret'] ||
+        ''
+      ).trim();
+
+      if (!signatureHeader) {
+        return res.status(401).json({ message: "Missing webhook signature" });
+      }
+
+      const rawPayload = JSON.stringify(req.body || {});
+      const expectedHmac = crypto
+        .createHmac('sha256', webhookSecret)
+        .update(rawPayload)
+        .digest('hex');
+      const normalizedSig = signatureHeader.replace(/^sha256=/i, '');
+
+      const matchesHmac =
+        normalizedSig.length === expectedHmac.length &&
+        crypto.timingSafeEqual(Buffer.from(normalizedSig), Buffer.from(expectedHmac));
+      const matchesSharedSecret =
+        signatureHeader.length === webhookSecret.length &&
+        crypto.timingSafeEqual(Buffer.from(signatureHeader), Buffer.from(webhookSecret));
+
+      if (!matchesHmac && !matchesSharedSecret) {
+        return res.status(401).json({ message: "Invalid webhook signature" });
+      }
+
+      const event = req.body;
+      console.log('[WEBHOOK] Verified Pagar.me webhook event:', event?.type);
+
+      // Validate webhook payload
       if (!event || !event.type) {
         return res.status(400).json({ message: "Invalid webhook payload" });
       }
@@ -815,32 +825,49 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Production auth diagnosis endpoint (no auth required)
-  app.get("/api/auth-debug", async (req: any, res) => {
-    const hostname = req.hostname;
-    const protocol = req.protocol;
-    const domains = process.env.REPLIT_DOMAINS?.split(",") || [];
+  // Toggle monitoring state on a validation
+  app.patch("/api/validations/:id/monitoring", isAuthenticated, async (req: any, res) => {
+    try {
+      const userId = req.session.userId;
+      const { id } = req.params;
+      const parsed = z.object({ enabled: z.boolean() }).safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ message: "Parâmetro 'enabled' inválido" });
+      }
 
-    const authInfo = {
-      currentHostname: hostname,
-      protocol: protocol,
-      configuredDomains: domains,
-      domainMatch: domains.includes(hostname),
-      environment: process.env.NODE_ENV,
-      sessionExists: !!req.session,
-      userAuthenticated: req.isAuthenticated(),
-      timestamp: new Date().toISOString()
-    };
+      const existing = await storage.getValidation(id);
+      if (!existing || existing.userId !== userId) {
+        return res.status(404).json({ message: "Validação não encontrada" });
+      }
 
-    console.log('🔍 Auth diagnosis requested:', authInfo);
+      const nextCheck = parsed.data.enabled
+        ? new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)
+        : null;
 
-    res.json({
-      ...authInfo,
-      recommendation: !authInfo.domainMatch ?
-        `Domain mismatch! Current: ${hostname}, Expected one of: ${domains.join(", ")}` :
-        "Domain configuration looks correct"
-    });
+      const [updated] = await db
+        .update(validations)
+        .set({
+          monitoringEnabled: parsed.data.enabled,
+          nextCheck,
+          updatedAt: new Date(),
+        })
+        .where(eq(validations.id, id))
+        .returning({
+          id: validations.id,
+          monitoringEnabled: validations.monitoringEnabled,
+          nextCheck: validations.nextCheck,
+        });
+
+      res.json(updated);
+    } catch (error) {
+      console.error("Error updating validation monitoring:", error);
+      res.status(500).json({ message: "Failed to update monitoring state" });
+    }
   });
+
+  // Integration management & Public API v1 routes
+  app.use(integrationRoutes);
+  app.use(publicApiV1Routes);
 
   // Admin authentication routes
   app.use(adminAuthRouter);
@@ -851,102 +878,4 @@ export async function registerRoutes(app: Express): Promise<Server> {
   const httpServer = createServer(app);
   return httpServer;
 
-}
-
-// Helper function to categorize by CNAE
-function categorizeByCNAE(cnaeCode: string): string {
-  if (!cnaeCode) return 'general';
-
-  const cnaeMap: { [key: string]: string } = {
-    '01': 'agricultura',
-    '02': 'agricultura',
-    '03': 'agricultura',
-    '05': 'mineracao',
-    '06': 'mineracao',
-    '07': 'mineracao',
-    '08': 'mineracao',
-    '09': 'mineracao',
-    '10': 'industria',
-    '11': 'industria',
-    '12': 'industria',
-    '13': 'industria',
-    '14': 'industria',
-    '15': 'industria',
-    '16': 'industria',
-    '17': 'industria',
-    '18': 'industria',
-    '19': 'industria',
-    '20': 'industria',
-    '21': 'industria',
-    '22': 'industria',
-    '23': 'industria',
-    '24': 'industria',
-    '25': 'industria',
-    '26': 'tecnologia',
-    '27': 'tecnologia',
-    '28': 'industria',
-    '29': 'industria',
-    '30': 'industria',
-    '31': 'industria',
-    '32': 'industria',
-    '33': 'industria',
-    '35': 'energia',
-    '36': 'energia',
-    '37': 'energia',
-    '38': 'energia',
-    '39': 'energia',
-    '41': 'construcao',
-    '42': 'construcao',
-    '43': 'construcao',
-    '45': 'comercio',
-    '46': 'comercio',
-    '47': 'comercio',
-    '49': 'transporte',
-    '50': 'transporte',
-    '51': 'transporte',
-    '52': 'transporte',
-    '53': 'transporte',
-    '55': 'turismo',
-    '56': 'turismo',
-    '58': 'tecnologia',
-    '59': 'tecnologia',
-    '60': 'tecnologia',
-    '61': 'tecnologia',
-    '62': 'tecnologia',
-    '63': 'tecnologia',
-    '64': 'financeiro',
-    '65': 'financeiro',
-    '66': 'financeiro',
-    '68': 'imobiliario',
-    '69': 'consultoria',
-    '70': 'consultoria',
-    '71': 'consultoria',
-    '72': 'tecnologia',
-    '73': 'consultoria',
-    '74': 'consultoria',
-    '75': 'consultoria',
-    '77': 'comercio',
-    '78': 'consultoria',
-    '79': 'turismo',
-    '80': 'consultoria',
-    '81': 'consultoria',
-    '82': 'consultoria',
-    '84': 'governo',
-    '85': 'educacao',
-    '86': 'saude',
-    '87': 'saude',
-    '88': 'consultoria',
-    '90': 'cultura',
-    '91': 'cultura',
-    '92': 'cultura',
-    '93': 'cultura',
-    '94': 'consultoria',
-    '95': 'tecnologia',
-    '96': 'consultoria',
-    '97': 'consultoria',
-    '99': 'consultoria'
-  };
-
-  const sector = cnaeCode.substring(0, 2);
-  return cnaeMap[sector] || 'general';
 }

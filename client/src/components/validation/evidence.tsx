@@ -1,0 +1,57 @@
+import { StatusBadge } from "@/components/ui/status-badge";
+
+function Finding({label, verified, found, receipt, detail}: {
+  label: string; verified?: boolean; found?: boolean; receipt?: string; detail?: string;
+}) {
+  return <div className="space-y-1 py-1">
+    <div className="flex items-center justify-between gap-2">
+      <span className="text-sm">{label}</span>
+      <StatusBadge size="sm" status={found ? "critical" : verified ? "approved" : "neutral"}
+        text={found ? "CONSTA" : verified ? "SEM REGISTRO NA FONTE" : "NÃO VERIFICADO"} />
+    </div>
+    {detail && <p className="text-xs text-muted-foreground">{detail}</p>}
+    {receipt?.startsWith("https://") && <a href={receipt} target="_blank" rel="noopener noreferrer"
+      className="text-xs text-primary underline">Ver comprovante</a>}
+  </div>;
+}
+
+export function FinancialFindings({data}: {data: any}) {
+  const state = data?.judicialRecoveryState;
+  const note = state === "conflicting" ? "Informações divergentes. Confira a decisão mais recente."
+    : state === "closure_indicated" ? "Há indicação de encerramento. Confirme a situação processual."
+    : state === "indication" ? "Há referência à recuperação judicial. Vigência não confirmada." : "";
+  return <div className="space-y-2">
+    <Finding label="Protestos" found={data?.protests?.length > 0} verified={data?.protestsVerified}
+      receipt={data?.protestsReceiptUrl} />
+    <Finding label="Falência" verified={data?.bankruptciesVerified}
+      found={!!data?.isBankrupt || data?.bankruptcies?.length > 0}
+      receipt={data?.bankruptcies?.[0]?.receiptUrl} detail={data?.bankruptcies?.[0]?.description} />
+    <Finding label="Recuperação judicial" verified={data?.judicialRecoveryVerified}
+      found={data?.judicialRecovery} receipt={data?.judicialRecoveryReceiptUrl}
+      detail={[note, (note || data?.judicialRecovery) && data?.judicialRecoveryDetails].filter(Boolean).join(" ")} />
+    <p className="text-xs text-muted-foreground">A consulta de insolvência não abrange todos os processos judiciais.</p>
+  </div>;
+}
+
+export function ComplianceFindings({data}: {data: any}) {
+  const labels = {ceis: "CEIS", cnep: "CNEP", workSlavery: "Trabalho escravo"};
+  const complete = Object.keys(labels).every(key => data?.evidence?.[key]?.verified);
+  return <div className="space-y-2">
+    <h4 className="font-medium">Verificações governamentais</h4>
+    {complete ? <p>Risco consolidado: {data.riskLevel} ({data.complianceScore}/100)</p>
+      : <p className="text-sm text-muted-foreground">Compliance inconclusivo</p>}
+    {Object.entries(labels).map(([key,label]) => <Finding key={key} label={label}
+      verified={data?.evidence?.[key]?.verified} found={data?.complianceChecks?.[key]}
+      receipt={data?.complianceReceipts?.[key]} detail={data?.evidence?.[key]?.source} />)}
+  </div>;
+}
+
+export function Coverage({assessment}: {assessment: any}) {
+  if (!assessment) return <p className="text-sm">Cobertura não registrada nesta consulta.</p>;
+  const labels: Record<string, string> = { ceis: 'CEIS', cnep: 'CNEP', workSlavery: 'Trabalho escravo' };
+  return <div className="text-sm space-y-1">
+    <p>Cobertura ponderada de {assessment.coverage}% da análise completa</p>
+    {assessment.incomplete && <p>Nota parcial. {assessment.quick ? "Consulta somente cadastral." : "Análise inconclusiva."}</p>}
+    {!!assessment.pending?.length && <p>Sem confirmação: {assessment.pending.map((key: string) => labels[key] ?? key).join(", ")}.</p>}
+  </div>;
+}

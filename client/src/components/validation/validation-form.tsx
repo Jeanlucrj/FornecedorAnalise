@@ -204,7 +204,7 @@ export default function ValidationForm({
               {isValidating ? (
                 <>
                   <div className="w-5 h-5 border-2 border-primary-foreground border-t-transparent rounded-full animate-spin mr-2" />
-                  Analisando...
+                  Consultando fontes oficiais...
                 </>
               ) : (
                 <>
@@ -213,6 +213,15 @@ export default function ValidationForm({
                 </>
               )}
             </Button>
+
+            {isValidating && (
+              <div
+                className="rounded-lg border border-primary/20 bg-primary/5 px-4 py-3 text-sm text-muted-foreground text-center"
+                data-testid="status-validating-sources"
+              >
+                Aguardando todos os retornos oficiais em paralelo (Receita Federal, 5 Certidões, SINTEGRA, Simples Nacional, PGFN, CEIS/CNEP/MTE, IBAMA e B3). Essa consulta em tempo real pode levar de 15 a 45 segundos.
+              </div>
+            )}
 
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-center text-sm text-muted-foreground">
               <div className="flex flex-col items-center">

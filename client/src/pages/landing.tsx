@@ -32,6 +32,7 @@ import { useState } from "react";
 import CheckoutDialog from "@/components/CheckoutDialog";
 import { useAuth } from "@/hooks/useAuth";
 import { BrandLogo } from "@/components/ui/brand-logo";
+import { ThemeToggle } from "@/components/theme-toggle";
 
 export default function Landing() {
   const { user } = useAuth();
@@ -240,6 +241,7 @@ const valid = crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expecte
               </a>
             </div>
             <div className="flex items-center space-x-2">
+              <ThemeToggle />
               <Button variant="ghost" onClick={handleLogin} data-testid="button-login">
                 Entrar
               </Button>

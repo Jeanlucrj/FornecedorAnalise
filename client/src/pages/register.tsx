@@ -7,6 +7,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle, CardFooter }
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { AlertCircle, Check, CheckCircle2, Clock, Loader2 } from 'lucide-react';
 import { BrandLogo } from '@/components/ui/brand-logo';
+import { ThemeToggle } from '@/components/theme-toggle';
 import { useToast } from '@/hooks/use-toast';
 import { PLANS, type PlanType } from '@shared/plans';
 
@@ -90,7 +91,10 @@ export default function RegisterPage() {
 
     if (submittedInfo) {
         return (
-            <div className="min-h-screen flex items-center justify-center bg-background px-4 py-8">
+            <div className="min-h-screen flex items-center justify-center bg-background px-4 py-8 relative">
+                <div className="fixed top-4 right-4 z-50">
+                    <ThemeToggle />
+                </div>
                 <Card className="w-full max-w-lg border-border shadow-lg" data-testid="card-register-pending">
                     <CardHeader className="text-center">
                         <div className="flex justify-center mb-4">
@@ -140,7 +144,10 @@ export default function RegisterPage() {
     }
 
     return (
-        <div className="min-h-screen flex items-center justify-center bg-background px-4 py-8">
+        <div className="min-h-screen flex items-center justify-center bg-background px-4 py-8 relative">
+            <div className="fixed top-4 right-4 z-50">
+                <ThemeToggle />
+            </div>
             <Card className="w-full max-w-2xl border-border shadow-lg">
                 <CardHeader className="text-center">
                     <div className="flex justify-center mb-4">

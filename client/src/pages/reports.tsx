@@ -1,5 +1,3 @@
-import { explainScore } from "@shared/explainScore";
-import { ScoreExplanation } from "@/components/validation/score-explanation";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -156,8 +154,6 @@ export default function Reports() {
       "Tipo",
       "Score",
       "Status",
-      "Cobertura",
-      "Justificativa",
       "Data",
       "Situacao_RF",
       "Certidao_Federal",
@@ -191,8 +187,6 @@ export default function Reports() {
         val.analysisType === "quick" ? "Rápida" : "Completa",
         val.score ?? "",
         val.status || "",
-        explainScore(val)?.coverage ?? "",
-        explainScore(val)?.lines.join(" ") ?? "",
         val.createdAt ? new Date(val.createdAt).toLocaleDateString("pt-BR") : "",
         sup.legalStatus || "",
         certs.federal?.status || "",
@@ -583,7 +577,7 @@ export default function Reports() {
                               </span>
                               <div className="w-12 h-2 bg-muted rounded-full overflow-hidden">
                                 <div
-                                  className={`h-2 rounded-full ${item.validation.status === 'attention' ? 'bg-warning' : item.validation.score >= 80 ? 'bg-success' :
+                                  className={`h-2 rounded-full ${item.validation.score >= 80 ? 'bg-success' :
                                     item.validation.score >= 50 ? 'bg-warning' :
                                       'bg-destructive'
                                     }`}
@@ -591,11 +585,9 @@ export default function Reports() {
                                 />
                               </div>
                             </div>
-                      {item.validation.cadastralStatus?.assessment?.incomplete && <span className="text-xs text-muted-foreground">Parcial · Cobertura {Number(item.validation.cadastralStatus.assessment.coverage).toLocaleString("pt-BR")}%</span>}
                           </td>
                           <td className="p-4">
                             <StatusBadge status={item.validation.status} size="sm" />
-                      <ScoreExplanation validation={item.validation} />
                           </td>
                           <td className="p-4">
                             <div className="flex items-center space-x-2">

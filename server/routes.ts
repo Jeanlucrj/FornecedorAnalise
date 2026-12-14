@@ -11,9 +11,9 @@ import { scoringService } from "./services/scoringService.js";
 import { reportService } from "./services/reportService.js";
 import { marketDataService } from "./services/marketDataService.js";
 import { NotificationService } from "./services/notificationService.js";
-import { db } from "./db.js";
+import { db, ensureSchemaColumns } from "./db.js";
 import { insertValidationSchema, insertSupplierSchema, activityLogs, validations } from "../shared/schema.js";
-import { PLANS } from "../shared/plans.js";
+import { PLANS, hasActivePlan } from "../shared/plans.js";
 import { z } from "zod";
 import { adminAuthRouter } from "./adminAuth.js";
 import { adminRoutes } from "./adminRoutes.js";
@@ -25,6 +25,8 @@ import { pagarmeService } from "./services/pagarmeService.js";
 import { eq } from "drizzle-orm";
 
 export async function registerRoutes(app: Express): Promise<Server> {
+  await ensureSchemaColumns();
+
   // Auth middleware
   await setupAuth(app);
 
@@ -36,26 +38,66 @@ export async function registerRoutes(app: Express): Promise<Server> {
     return res.status(401).json({ message: "Unauthorized" });
   };
 
+  const requireActivePlan = async (req: any, res: any, next: any) => {
+    const user = await storage.getUser(req.session.userId);
+    if (!user) {
+      return res.status(401).json({ message: "Não autorizado" });
+    }
+    if (user.approvalStatus === "pending") {
+      return res.status(403).json({
+        message: "Seu cadastro está aguardando aprovação do administrador.",
+        code: "PENDING_APPROVAL",
+      });
+    }
+    if (user.approvalStatus === "rejected") {
+      return res.status(403).json({
+        message: "Seu cadastro não foi aprovado. Entre em contato com o suporte.",
+        code: "REJECTED",
+      });
+    }
+    if (user.mustChangePassword) {
+      return res.status(403).json({
+        message: "Altere sua senha provisória antes de acessar o sistema.",
+        code: "PASSWORD_CHANGE_REQUIRED",
+      });
+    }
+    if (!hasActivePlan(user.plan)) {
+      return res.status(403).json({
+        message: "Escolha e ative um plano para acessar o sistema",
+        code: "PLAN_REQUIRED",
+      });
+    }
+    req.activeUser = user;
+    return next();
+  };
+
   // CNPJ validation route
-  app.post("/api/validate", isAuthenticated, async (req: any, res) => {
+  app.post("/api/validate", isAuthenticated, requireActivePlan, async (req: any, res) => {
+    let quotaReserved = false;
+    const userId = req.session.userId;
     try {
-      const userId = req.session.userId;
       const { cnpj, analysisType = 'complete' } = req.body;
 
       if (!cnpj) {
         return res.status(400).json({ message: "CNPJ is required" });
       }
 
-      // Check usage limit
+      // Check and atomically reserve monthly usage slot before calling external APIs
       const user = await storage.getUser(userId);
-      if (user && (user.apiUsage || 0) >= (user.apiLimit || 0)) {
+      if (!user) {
+        return res.status(401).json({ message: "Usuário não autenticado" });
+      }
+
+      const reservedUser = await storage.reserveApiUsage(userId);
+      if (!reservedUser) {
         return res.status(403).json({
-          message: "Limite de consultas excedido",
+          message: "Limite mensal de consultas excedido",
           code: "LIMIT_EXCEEDED",
-          current: user.apiUsage,
-          limit: user.apiLimit
+          current: user.apiUsage ?? 0,
+          limit: user.apiLimit ?? 0
         });
       }
+      quotaReserved = true;
 
       console.log(`Validating CNPJ: ${cnpj} for user: ${userId} (mode: ${analysisType})`);
 
@@ -162,9 +204,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         apiCost: analysis.apiCost.toString(),
         processingTime: analysis.processingTime,
       });
-
-      // Increment API usage
-      await storage.incrementApiUsage(userId);
+      quotaReserved = false;
 
       // Log success in activity logs
       await db.insert(activityLogs).values({
@@ -226,6 +266,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
 
     } catch (error) {
+      if (quotaReserved && userId) {
+        await storage.releaseApiUsage(userId).catch(() => {});
+      }
       console.error("Validation error:", error);
 
       // Log failure in activity logs
@@ -254,7 +297,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Get validation history
-  app.get("/api/validations", isAuthenticated, async (req: any, res) => {
+  app.get("/api/validations", isAuthenticated, requireActivePlan, async (req: any, res) => {
     try {
       const userId = req.session.userId;
       const {
@@ -285,7 +328,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Export all validations as a single consolidated PDF (MUST be before /:id route)
-  app.get("/api/validations/consolidated-export", isAuthenticated, async (req: any, res) => {
+  app.get("/api/validations/consolidated-export", isAuthenticated, requireActivePlan, async (req: any, res) => {
     try {
       const userId = req.session.userId;
       const { analysisType } = req.query;
@@ -325,32 +368,32 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   const activeCertificates = new Set<string>();
-  app.post("/api/validations/:id/certificates/:key", isAuthenticated, async (req: any, res) => {
+  app.post("/api/validations/:id/certificates/:key", isAuthenticated, requireActivePlan, async (req: any, res) => {
     const userId = req.session.userId;
-    const key = z.enum(["federal","state","municipal","labor","fgts"]).safeParse(req.params.key);
-    if (!key.success) return res.status(400).json({message:"Certidão inválida"});
-    if (activeCertificates.has(userId)) return res.status(409).json({message:"Consulta em andamento"});
+    const key = z.enum(["federal", "state", "municipal", "labor", "fgts"]).safeParse(req.params.key);
+    if (!key.success) return res.status(400).json({ message: "Certidão inválida" });
+    if (activeCertificates.has(userId)) return res.status(409).json({ message: "Consulta em andamento" });
     activeCertificates.add(userId);
     try {
       const validation = await storage.getValidation(req.params.id);
       if (!validation || validation.userId !== userId || !validation.supplierId || !validation.certificates)
-        return res.status(404).json({message:"Análise não encontrada"});
+        return res.status(404).json({ message: "Análise não encontrada" });
       const user = await storage.getUser(userId);
       if (!user || (user.apiUsage ?? 0) >= (user.apiLimit ?? 0))
-        return res.status(403).json({message:"Limite de consultas excedido"});
+        return res.status(403).json({ message: "Limite de consultas excedido" });
       const supplier = await storage.getSupplier(validation.supplierId);
-      if (!supplier) return res.status(404).json({message:"Fornecedor não encontrado"});
-      const {result,usage} = await withBilling(() => certificatesService.single(
-        key.data,supplier.cnpj,supplier.city,supplier.state));
+      if (!supplier) return res.status(404).json({ message: "Fornecedor não encontrado" });
+      const { result, usage } = await withBilling(() => certificatesService.single(
+        key.data, supplier.cnpj, supplier.city, supplier.state));
       if (usage.requests.length) await storage.incrementApiUsage(userId);
-      res.json({certificate: {...result, checkedAt: new Date().toISOString()}, cost: usage.cents/100});
+      res.json({ certificate: { ...result, checkedAt: new Date().toISOString() }, cost: usage.cents / 100 });
     } catch {
-      res.status(502).json({message:"O órgão não respondeu. O resultado original foi mantido."});
+      res.status(502).json({ message: "O órgão não respondeu. O resultado original foi mantido." });
     } finally { activeCertificates.delete(userId); }
   });
 
   // Get specific validation
-  app.get("/api/validations/:id", isAuthenticated, async (req: any, res) => {
+  app.get("/api/validations/:id", isAuthenticated, requireActivePlan, async (req: any, res) => {
     try {
       const userId = req.session.userId;
       const { id } = req.params;
@@ -376,7 +419,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Export validation as PDF
-  app.get("/api/validations/:id/export", isAuthenticated, async (req: any, res) => {
+  app.get("/api/validations/:id/export", isAuthenticated, requireActivePlan, async (req: any, res) => {
     try {
       const userId = req.session.userId;
       const { id } = req.params;
@@ -414,7 +457,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Dashboard statistics
-  app.get("/api/dashboard/stats", isAuthenticated, async (req: any, res) => {
+  app.get("/api/dashboard/stats", isAuthenticated, requireActivePlan, async (req: any, res) => {
     try {
       const userId = req.session.userId;
       const stats = await storage.getUserStats(userId);
@@ -426,7 +469,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Score distribution
-  app.get("/api/dashboard/score-distribution", isAuthenticated, async (req: any, res) => {
+  app.get("/api/dashboard/score-distribution", isAuthenticated, requireActivePlan, async (req: any, res) => {
     try {
       const userId = req.session.userId;
       const distribution = await storage.getScoreDistribution(userId);
@@ -438,7 +481,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Get recent validations for dashboard
-  app.get("/api/dashboard/recent", isAuthenticated, async (req: any, res) => {
+  app.get("/api/dashboard/recent", isAuthenticated, requireActivePlan, async (req: any, res) => {
     try {
       const userId = req.session.userId;
       const validations = await storage.getValidationsWithSuppliers(userId, { limit: 5 });
@@ -450,7 +493,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Get alerts
-  app.get("/api/alerts", isAuthenticated, async (req: any, res) => {
+  app.get("/api/alerts", isAuthenticated, requireActivePlan, async (req: any, res) => {
     try {
       const userId = req.session.userId;
       const { unread } = req.query;
@@ -463,7 +506,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Mark alert as read
-  app.patch("/api/alerts/:id/read", isAuthenticated, async (req: any, res) => {
+  app.patch("/api/alerts/:id/read", isAuthenticated, requireActivePlan, async (req: any, res) => {
     try {
       const { id } = req.params;
       const userId = req.session.userId;
@@ -544,7 +587,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const updatedUser = await storage.updateUser(userId, {
         plan: plan as any,
         apiLimit: planInfo.limit,
-        apiUsage: 0,
         planUpdatedAt: new Date(),
         updatedAt: new Date()
       });
@@ -578,16 +620,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // Validate and sanitize customer data
       const customerCpf = (customer?.cpf || user.document || '').replace(/\D/g, '');
-      const customerName = (customer?.name || user.firstName || 'Cliente FornecedorFlow').trim();
+      const customerName = (customer?.name || user.firstName || 'Cliente e-Supplier').trim();
 
       // Email is required by Pagar.me API, use valid fallback if user email is missing/invalid
-      let customerEmail = user.email || 'cliente@fornecedorflow.com.br';
+      let customerEmail = user.email || 'cliente@e-supplier.com.br';
       const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
       if (!emailRegex.test(customerEmail)) {
         console.warn('[CHECKOUT] Invalid user email, using fallback:', customerEmail);
         // Generate unique email for this transaction
-        customerEmail = `cliente${Date.now()}@fornecedorflow.com.br`;
+        customerEmail = `cliente${Date.now()}@e-supplier.com.br`;
       }
 
       console.log('[CHECKOUT] Customer data:', {
@@ -833,7 +875,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Monitoring status endpoint
-  app.get("/api/monitoring/status", isAuthenticated, async (req: any, res) => {
+  app.get("/api/monitoring/status", isAuthenticated, requireActivePlan, async (req: any, res) => {
     try {
       const { MonitoringService } = await import("./services/monitoringService.js");
       const status = MonitoringService.getStatus();
@@ -845,7 +887,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Manual monitoring check endpoint (for testing)
-  app.post("/api/monitoring/check", isAuthenticated, async (req: any, res) => {
+  app.post("/api/monitoring/check", isAuthenticated, requireActivePlan, async (req: any, res) => {
     try {
       const { MonitoringService } = await import("./services/monitoringService.js");
       await MonitoringService.runManualCheck();
@@ -857,7 +899,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Toggle monitoring state on a validation
-  app.patch("/api/validations/:id/monitoring", isAuthenticated, async (req: any, res) => {
+  app.patch("/api/validations/:id/monitoring", isAuthenticated, requireActivePlan, async (req: any, res) => {
     try {
       const userId = req.session.userId;
       const { id } = req.params;

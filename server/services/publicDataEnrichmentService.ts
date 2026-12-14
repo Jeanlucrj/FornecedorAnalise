@@ -104,7 +104,7 @@ class PublicDataEnrichmentService {
       const response = await axios.get(`https://brasilapi.com.br/api/cnpj/v1/${cnpj}`, {
         timeout: 10000,
         headers: {
-          'User-Agent': 'ValidaFornecedor/1.0'
+          'User-Agent': 'e-Supplier/1.0'
         }
       });
 
@@ -140,7 +140,7 @@ class PublicDataEnrichmentService {
       const response = await axios.get(`http://compras.dados.gov.br/fornecedores/doc/fornecedor/${cnpj}.json`, {
         timeout: 10000,
         headers: {
-          'User-Agent': 'ValidaFornecedor/1.0'
+          'User-Agent': 'e-Supplier/1.0'
         }
       });
 
@@ -190,7 +190,7 @@ class PublicDataEnrichmentService {
         },
         timeout: 10000,
         headers: {
-          'User-Agent': 'ValidaFornecedor/1.0'
+          'User-Agent': 'e-Supplier/1.0'
         }
       });
 

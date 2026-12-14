@@ -37,7 +37,11 @@ function reviewStatus(row: Validation, supplier?: Supplier | null): Validation {
     result.status = scoringService.classification(result.score,result);
     return result;
   }
-  return row.status === 'inconclusive' ? { ...row, status: 'attention' } : row;
+  if (row.status === 'inconclusive') {
+    const normalized = row.score >= 80 ? 'approved' : row.score >= 50 ? 'attention' : 'rejected';
+    return { ...row, status: normalized };
+  }
+  return row;
 }
 
 export interface IStorage {
@@ -77,13 +81,35 @@ export interface IStorage {
 
   // API usage tracking
   incrementApiUsage(userId: string): Promise<void>;
+  reserveApiUsage(userId: string): Promise<User | undefined>;
+  releaseApiUsage(userId: string): Promise<void>;
 }
 
 export class DatabaseStorage implements IStorage {
+  private async maybeResetMonthlyUsage(user: User): Promise<User> {
+    if ((user.apiUsage ?? 0) <= 0) return user;
+    const refDate = user.updatedAt || user.planUpdatedAt || user.createdAt;
+    if (!refDate) return user;
+    const ref = new Date(refDate);
+    if (Number.isNaN(ref.getTime())) return user;
+    const now = new Date();
+    const isPastMonth =
+      ref.getFullYear() < now.getFullYear() ||
+      (ref.getFullYear() === now.getFullYear() && ref.getMonth() < now.getMonth());
+    if (!isPastMonth) return user;
+
+    const [updated] = await db
+      .update(users)
+      .set({ apiUsage: 0, updatedAt: now })
+      .where(eq(users.id, user.id))
+      .returning();
+    return updated ?? { ...user, apiUsage: 0, updatedAt: now };
+  }
+
   // User operations
   async getUser(id: string): Promise<User | undefined> {
     const [user] = await db.select().from(users).where(eq(users.id, id));
-    return user;
+    return user ? this.maybeResetMonthlyUsage(user) : undefined;
   }
 
   async getUserByEmail(email: string): Promise<User | undefined> {
@@ -302,7 +328,7 @@ export class DatabaseStorage implements IStorage {
       validated: scores.length,
       averageScore: scores.length ? Math.round(scores.reduce((a,b) => a+b,0)/scores.length) : 0,
       alerts: alertsCount.count || 0,
-      remaining: (user?.apiLimit || 0) - (user?.apiUsage || 0),
+      remaining: Math.max(0, (user?.apiLimit || 0) - (user?.apiUsage || 0)),
     };
   }
 
@@ -335,6 +361,36 @@ export class DatabaseStorage implements IStorage {
       .set({
         apiUsage: sql`COALESCE(${users.apiUsage}, 0) + 1`,
         updatedAt: new Date()
+      })
+      .where(eq(users.id, userId));
+  }
+
+  async reserveApiUsage(userId: string): Promise<User | undefined> {
+    const user = await this.getUser(userId);
+    if (!user) return undefined;
+
+    const [updated] = await db
+      .update(users)
+      .set({
+        apiUsage: sql`COALESCE(${users.apiUsage}, 0) + 1`,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(users.id, userId),
+          sql`COALESCE(${users.apiUsage}, 0) < COALESCE(${users.apiLimit}, 0)`
+        )
+      )
+      .returning();
+    return updated;
+  }
+
+  async releaseApiUsage(userId: string): Promise<void> {
+    await db
+      .update(users)
+      .set({
+        apiUsage: sql`GREATEST(COALESCE(${users.apiUsage}, 0) - 1, 0)`,
+        updatedAt: new Date(),
       })
       .where(eq(users.id, userId));
   }

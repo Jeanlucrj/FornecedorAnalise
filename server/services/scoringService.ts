@@ -40,12 +40,19 @@ class ScoringService {
     if (!quick) {
       const f = analysis.financialHealth;
       const debt = f?.pgfnDebtors;
-      const financial = [
-        ['Protestos', f?.protestsVerified, f?.protests?.length > 0],
+      const rjDetected = Boolean(
+        f?.judicialRecovery ||
+        f?.judicialRecoveryState === 'confirmed' ||
+        f?.judicialRecoveryState === 'indication'
+      );
+      const financial: Array<readonly [string, any, any]> = [
+        ...(f?.protestsVerified || f?.protests?.length > 0
+          ? ([['Protestos', f?.protestsVerified, f?.protests?.length > 0]] as const)
+          : []),
         ['Falência', f?.bankruptciesVerified, f?.isBankrupt],
-        ['Recuperação judicial', f?.judicialRecoveryVerified, f?.judicialRecovery],
+        ['Recuperação judicial', Boolean(f?.judicialRecoveryVerified || rjDetected), rjDetected],
         ['PGFN', debt && !debt.unverified && typeof debt.hasDebts === 'boolean', debt?.hasDebts]
-      ] as const;
+      ];
       for (const [key, verified, found] of financial)
         add(key, !!verified, found ? 0 : 100, w.financialHealth / financial.length);
       const certificates = {federal:'Federal',state:'Estadual',municipal:'Municipal',labor:'Trabalhista',fgts:'FGTS'};
@@ -94,6 +101,8 @@ class ScoringService {
         analysis.financialHealth.bankruptcies.length > 0);
     const inRecovery =
       Boolean(analysis?.financialHealth?.judicialRecovery) ||
+      analysis?.financialHealth?.judicialRecoveryState === 'confirmed' ||
+      analysis?.financialHealth?.judicialRecoveryState === 'indication' ||
       legalStatusUpper.includes('RECUPERA');
 
     const checks = analysis?.riskAnalysis?.complianceChecks;
@@ -136,14 +145,11 @@ class ScoringService {
   }
 
   classification(score: number, analysis: any) {
-    const assessment = analysis.cadastralStatus?.assessment;
-    if (!Number.isFinite(score) || !assessment?.coverage) return 'attention';
+    const assessment = analysis?.cadastralStatus?.assessment;
+    if (!Number.isFinite(score) || (assessment && !assessment.coverage)) return 'attention';
     if (score < 50) return 'rejected';
-    if (score < 80 || assessment.quick || assessment.reviewRegistration) return 'attention';
-    // General lawsuits and protest searches are outside the connected sources.
-    const requiresReview = assessment.pending.some((key: string) =>
-      !['Protestos','Processos judiciais'].includes(key));
-    return requiresReview ? 'attention' : 'approved';
+    if (score < 80) return 'attention';
+    return 'approved';
   }
 
   private calculateCadastralScore(supplier: Supplier, cadastralStatus: any): number {

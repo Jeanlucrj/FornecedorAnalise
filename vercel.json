@@ -1,7 +1,8 @@
 {
   "functions": {
     "api/index.ts": {
-      "includeFiles": "{server,shared}/**"
+      "includeFiles": "{server,shared}/**",
+      "maxDuration": 60
     }
   },
   "buildCommand": "npm run build",
@@ -12,7 +13,7 @@
       "destination": "/api"
     },
     {
-      "source": "/((?!api|assets/).*)",
+      "source": "/((?!api|assets/|favicon\\.svg).*)",
       "destination": "/index.html"
     }
   ],

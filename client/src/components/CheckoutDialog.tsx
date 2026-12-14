@@ -61,9 +61,9 @@ export default function CheckoutDialog({ open, onOpenChange, planId }: CheckoutD
                         description: `Seu plano foi atualizado para ${plan?.name || 'seu novo plano'}!`,
                     });
 
-                    // Reload page after 3 seconds to ensure all UI updates
+                    // Navigate to dashboard after confirmation so pending accounts enter the system cleanly
                     setTimeout(() => {
-                        window.location.reload();
+                        window.location.href = '/';
                     }, 3000);
                 }
             } catch (error) {
@@ -220,11 +220,15 @@ export default function CheckoutDialog({ open, onOpenChange, planId }: CheckoutD
                 setSuccess(true);
                 // Automatically upgrade locally if payment is captured
                 if (data.status === 'paid') {
+                    await queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
                     toast({
                         title: "Pagamento realizado com sucesso!",
                         description: `Seu plano foi atualizado para ${plan?.name || 'seu novo plano'}.`,
                     });
-                    setTimeout(() => onOpenChange(false), 3000);
+                    setTimeout(() => {
+                        onOpenChange(false);
+                        window.location.href = '/';
+                    }, 2000);
                 }
             }
         } catch (error: any) {
@@ -263,7 +267,7 @@ export default function CheckoutDialog({ open, onOpenChange, planId }: CheckoutD
                         <CheckCircle2 className="h-16 w-16 text-green-500 animate-bounce" />
                         <h2 className="text-2xl font-bold">Pagamento Confirmado!</h2>
                         <p className="text-muted-foreground">Sua conta foi atualizada com sucesso.</p>
-                        <Button onClick={() => onOpenChange(false)}>Ir para o Dashboard</Button>
+                        <Button onClick={() => { onOpenChange(false); window.location.href = '/'; }}>Ir para o Dashboard</Button>
                     </div>
                 ) : pixData ? (
                     <div className="flex flex-col items-center space-y-6 py-4">

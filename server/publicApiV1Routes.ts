@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { hasActivePlan } from "../shared/plans.js";
 import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "./db.js";
@@ -68,6 +69,27 @@ async function requireApiKey(req: any, res: any, next: any) {
       return res.status(401).json({ error: "USER_NOT_FOUND", message: "Usuário não encontrado" });
     }
 
+    if (user.approvalStatus && user.approvalStatus !== "approved") {
+      return res.status(403).json({
+        error: "PENDING_APPROVAL",
+        message: "Cadastro aguardando aprovação do administrador",
+      });
+    }
+
+    if (user.mustChangePassword) {
+      return res.status(403).json({
+        error: "PASSWORD_CHANGE_REQUIRED",
+        message: "Altere sua senha provisória no sistema antes de usar a API",
+      });
+    }
+
+    if (!hasActivePlan(user.plan)) {
+      return res.status(403).json({
+        error: "PLAN_REQUIRED",
+        message: "Escolha e ative um plano para utilizar a API",
+      });
+    }
+
     req.apiKey = keyRecord;
     req.apiUser = user;
 
@@ -88,7 +110,7 @@ router.get("/api/v1/openapi.json", (req, res) => {
   res.json({
     openapi: "3.1.0",
     info: {
-      title: "FornecedorFlow ERP Integration API",
+      title: "e-Supplier ERP Integration API",
       version: "1.0.0",
       description:
         "API REST para consulta, análise de risco e homologação automática de fornecedores com suporte nativo a SAP Ariba, TOTVS Protheus e Sankhya.",
@@ -193,7 +215,7 @@ router.get("/api/v1/docs", (req, res) => {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>FornecedorFlow API v1 — Documentação ERP</title>
+  <title>e-Supplier API v1 — Documentação ERP</title>
   <style>
     body { font-family: system-ui, -apple-system, sans-serif; max-width: 960px; margin: 40px auto; padding: 0 20px; line-height: 1.6; color: #0f172a; background: #f8fafc; }
     h1, h2, h3 { color: #0f172a; }
@@ -205,7 +227,7 @@ router.get("/api/v1/docs", (req, res) => {
   </style>
 </head>
 <body>
-  <h1>FornecedorFlow — API de Integração ERP (v1)</h1>
+  <h1>e-Supplier — API de Integração ERP (v1)</h1>
   <p>Documentação técnica para integração direta com <strong>SAP Ariba</strong>, <strong>TOTVS Protheus</strong>, <strong>Sankhya</strong> e middlewares (SAP Integration Suite / CIG, Fluig, n8n).</p>
   <p>
     <a href="${origin}/">← Voltar para a página inicial</a> &nbsp;|&nbsp;
@@ -259,7 +281,7 @@ router.get("/api/v1/docs", (req, res) => {
 
   <div class="card">
     <h2>Webhooks Assinados (HMAC-SHA256)</h2>
-    <p>Cada evento (<code>validation.completed</code>, <code>supplier.critical_risk</code>, <code>monitoring.status_changed</code>) inclui os headers <code>X-FornecedorFlow-Event</code>, <code>X-FornecedorFlow-Delivery</code>, <code>X-FornecedorFlow-Timestamp</code> e <code>X-FornecedorFlow-Signature</code> (formato <code>sha256=&lt;hex&gt;</code>).</p>
+    <p>Cada evento (<code>validation.completed</code>, <code>supplier.critical_risk</code>, <code>monitoring.status_changed</code>) inclui os headers <code>X-ESupplier-Event</code>, <code>X-ESupplier-Delivery</code>, <code>X-ESupplier-Timestamp</code> e <code>X-ESupplier-Signature</code> (formato <code>sha256=&lt;hex&gt;</code>).</p>
     <pre>const expected = "sha256=" + crypto.createHmac("sha256", signingSecret).update(rawBody).digest("hex");</pre>
   </div>
 </body>
@@ -267,6 +289,8 @@ router.get("/api/v1/docs", (req, res) => {
 });
 
 router.post("/api/v1/validate", requireApiKey, async (req: any, res) => {
+  let quotaReserved = false;
+  const apiUserId = req.apiUser?.id;
   try {
     const parsed = v1ValidateSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -282,14 +306,17 @@ router.post("/api/v1/validate", requireApiKey, async (req: any, res) => {
     const { cnpj, analysisType, format, externalId } = parsed.data;
     const cleanCnpj = cnpj.replace(/\D/g, "");
 
-    if ((user.apiUsage || 0) >= (user.apiLimit || 0)) {
+    const freshUser = await storage.getUser(userId);
+    const reservedUser = await storage.reserveApiUsage(userId);
+    if (!reservedUser) {
       return res.status(403).json({
         error: "LIMIT_EXCEEDED",
-        message: "Limite de consultas do plano excedido",
-        current: user.apiUsage,
-        limit: user.apiLimit,
+        message: "Limite mensal de consultas do plano excedido",
+        current: freshUser?.apiUsage ?? user.apiUsage ?? 0,
+        limit: freshUser?.apiLimit ?? user.apiLimit ?? 0,
       });
     }
+    quotaReserved = true;
 
     const supplierData = await cnpjService.getSupplierData(cleanCnpj);
     const analysis =
@@ -372,8 +399,7 @@ router.post("/api/v1/validate", requireApiKey, async (req: any, res) => {
       apiCost: analysis.apiCost.toString(),
       processingTime: analysis.processingTime,
     });
-
-    await storage.incrementApiUsage(userId);
+    quotaReserved = false;
 
     await db.insert(activityLogs).values({
       userId,
@@ -411,6 +437,9 @@ router.post("/api/v1/validate", requireApiKey, async (req: any, res) => {
       erpPayload,
     });
   } catch (error: any) {
+    if (quotaReserved && apiUserId) {
+      await storage.releaseApiUsage(apiUserId).catch(() => {});
+    }
     console.error("[API-V1] Validation error:", error);
     return res.status(500).json({
       error: "VALIDATION_FAILED",

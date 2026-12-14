@@ -1,6 +1,8 @@
 import { db } from '../db.js';
-import { users, validations, suppliers, activityLogs, alerts } from '../../shared/schema.js';
+import { users, validations, suppliers, activityLogs, alerts, type User } from '../../shared/schema.js';
 import { eq, desc, sql, and, gte, lte, count } from 'drizzle-orm';
+import { hashPassword, generateProvisionalPassword, sanitizeUser } from '../auth.js';
+import { PLANS, type PlanType } from '../../shared/plans.js';
 
 interface DateRange {
   startDate?: Date;
@@ -124,7 +126,7 @@ export class AdminService {
       console.log(`📊 [AdminService] Total users in DB: ${total}`);
 
       return {
-        users: allUsers,
+        users: allUsers.map((u: User) => sanitizeUser(u)),
         total,
         limit,
         offset,
@@ -133,6 +135,123 @@ export class AdminService {
       console.error('❌ [AdminService] Error getting all users:', error);
       throw error;
     }
+  }
+
+  // Get pending approval users queue
+  async getPendingUsers() {
+    try {
+      const pendingUsers = await db
+        .select()
+        .from(users)
+        .where(eq(users.approvalStatus, 'pending'))
+        .orderBy(desc(users.createdAt));
+
+      return {
+        users: pendingUsers.map((u: User) => sanitizeUser(u)),
+        total: pendingUsers.length,
+      };
+    } catch (error) {
+      console.error('❌ [AdminService] Error getting pending users:', error);
+      throw error;
+    }
+  }
+
+  // Approve user and generate provisional password
+  async approveUserAndGeneratePassword(userId: string, overridePlan?: string) {
+    const existing = await db.query.users.findFirst({
+      where: eq(users.id, userId),
+    });
+
+    if (!existing) {
+      throw new Error('Usuário não encontrado');
+    }
+
+    const candidatePlan =
+      overridePlan && overridePlan in PLANS
+        ? (overridePlan as PlanType)
+        : existing.requestedPlan && existing.requestedPlan in PLANS
+          ? (existing.requestedPlan as PlanType)
+          : 'free';
+
+    const planInfo = PLANS[candidatePlan];
+    const provisionalPassword = generateProvisionalPassword();
+    const hashedPassword = await hashPassword(provisionalPassword);
+
+    const [updatedUser] = await db
+      .update(users)
+      .set({
+        password: hashedPassword,
+        approvalStatus: 'approved',
+        mustChangePassword: true,
+        approvedAt: new Date(),
+        plan: candidatePlan,
+        apiLimit: planInfo.limit,
+        planUpdatedAt: new Date(),
+        updatedAt: new Date(),
+      })
+      .where(eq(users.id, userId))
+      .returning();
+
+    return {
+      user: sanitizeUser(updatedUser),
+      provisionalPassword,
+    };
+  }
+
+  // Reject pending user
+  async rejectUser(userId: string) {
+    const existing = await db.query.users.findFirst({
+      where: eq(users.id, userId),
+    });
+
+    if (!existing) {
+      throw new Error('Usuário não encontrado');
+    }
+
+    const [updatedUser] = await db
+      .update(users)
+      .set({
+        approvalStatus: 'rejected',
+        password: '',
+        plan: 'pending',
+        apiLimit: 0,
+        updatedAt: new Date(),
+      })
+      .where(eq(users.id, userId))
+      .returning();
+
+    return sanitizeUser(updatedUser);
+  }
+
+  // Generate a fresh provisional password for an existing user
+  async generateNewProvisionalPassword(userId: string) {
+    const existing = await db.query.users.findFirst({
+      where: eq(users.id, userId),
+    });
+
+    if (!existing) {
+      throw new Error('Usuário não encontrado');
+    }
+
+    const provisionalPassword = generateProvisionalPassword();
+    const hashedPassword = await hashPassword(provisionalPassword);
+
+    const [updatedUser] = await db
+      .update(users)
+      .set({
+        password: hashedPassword,
+        approvalStatus: 'approved',
+        mustChangePassword: true,
+        approvedAt: existing.approvedAt || new Date(),
+        updatedAt: new Date(),
+      })
+      .where(eq(users.id, userId))
+      .returning();
+
+    return {
+      user: sanitizeUser(updatedUser),
+      provisionalPassword,
+    };
   }
 
   // Get user details with activity

@@ -311,18 +311,18 @@ export default function SettingsPage() {
               </div>
               <div className="flex justify-between text-sm">
                 <span>Limite Mensal</span>
-                <span className="font-medium">{user?.apiLimit || 100}</span>
+                <span className="font-medium">{user?.apiLimit ?? PLANS.free.limit}</span>
               </div>
               <div className="w-full bg-muted rounded-full h-2">
                 <div
                   className="bg-primary h-2 rounded-full transition-all"
                   style={{
-                    width: `${Math.min(((user?.apiUsage || 0) / (user?.apiLimit || 100)) * 100, 100)}%`
+                    width: `${Math.min(((user?.apiUsage || 0) / (user?.apiLimit || PLANS.free.limit)) * 100, 100)}%`
                   }}
                 />
               </div>
               <p className="text-xs text-muted-foreground">
-                {(user?.apiLimit || 100) - (user?.apiUsage || 0)} consultas restantes
+                {Math.max(0, (user?.apiLimit ?? PLANS.free.limit) - (user?.apiUsage || 0))} consultas restantes
               </p>
             </div>
           </CardContent>

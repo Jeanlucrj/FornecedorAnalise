@@ -71,11 +71,11 @@ export async function sendWebhook(
       timeout: 8000,
       headers: {
         "Content-Type": "application/json",
-        "User-Agent": "FornecedorFlow-Webhook/1.0",
-        "X-FornecedorFlow-Event": event,
-        "X-FornecedorFlow-Delivery": deliveryId,
-        "X-FornecedorFlow-Timestamp": timestamp,
-        "X-FornecedorFlow-Signature": signature,
+        "User-Agent": "e-Supplier-Webhook/1.0",
+        "X-ESupplier-Event": event,
+        "X-ESupplier-Delivery": deliveryId,
+        "X-ESupplier-Timestamp": timestamp,
+        "X-ESupplier-Signature": signature,
       },
       validateStatus: () => true,
     });

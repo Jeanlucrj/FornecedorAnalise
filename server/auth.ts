@@ -3,6 +3,7 @@ import session from "express-session";
 import connectPg from "connect-pg-simple";
 import MemoryStore from "memorystore";
 import { storage } from "./storage.js";
+import { PLANS } from "../shared/plans.js";
 import { scrypt, randomBytes, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
 import pg from "pg";
@@ -14,16 +15,29 @@ export function sanitizeUser<T extends { password?: unknown }>(user: T): Omit<T,
     return safeUser;
 }
 
-async function hashPassword(password: string) {
+export async function hashPassword(password: string): Promise<string> {
     const salt = randomBytes(16).toString("hex");
     const buf = (await scryptAsync(password, salt, 64)) as Buffer;
     return `${buf.toString("hex")}.${salt}`;
 }
 
+export function generateProvisionalPassword(): string {
+    const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    const bytes = randomBytes(8);
+    let code = "";
+    for (let i = 0; i < 8; i++) {
+        code += alphabet[bytes[i] % alphabet.length];
+    }
+    return `ESUP-${code.slice(0, 4)}-${code.slice(4, 8)}`;
+}
+
 async function comparePasswords(supplied: string, stored: string) {
+    if (!stored || !stored.includes(".")) return false;
     const [hashed, salt] = stored.split(".");
+    if (!hashed || !salt) return false;
     const hashedBuf = Buffer.from(hashed, "hex");
     const suppliedBuf = (await scryptAsync(supplied, salt, 64)) as Buffer;
+    if (hashedBuf.length !== suppliedBuf.length) return false;
     return timingSafeEqual(hashedBuf, suppliedBuf);
 }
 
@@ -92,10 +106,17 @@ export async function setupAuth(app: Express) {
 
     app.post("/api/register", async (req, res) => {
         try {
-            const { email, password, firstName, lastName } = req.body;
+            const { email, firstName, lastName, phone, plan } = req.body;
 
-            if (!email || !password) {
-                return res.status(400).json({ message: "Email e senha são obrigatórios" });
+            if (!email || !firstName) {
+                return res.status(400).json({ message: "Nome e e-mail são obrigatórios" });
+            }
+
+            if (!plan || !(plan in PLANS)) {
+                return res.status(400).json({
+                    message: "Selecione um plano para concluir a solicitação de cadastro",
+                    code: "PLAN_REQUIRED",
+                });
             }
 
             const existingUser = await storage.getUserByEmail(email);
@@ -103,15 +124,19 @@ export async function setupAuth(app: Express) {
                 return res.status(400).json({ message: "Este e-mail já está cadastrado" });
             }
 
-            const hashedPassword = await hashPassword(password);
             const user = await storage.createUser({
-                email,
-                password: hashedPassword,
-                firstName,
-                lastName,
-                plan: 'free',
+                email: String(email).trim().toLowerCase(),
+                password: '',
+                firstName: String(firstName).trim(),
+                lastName: lastName ? String(lastName).trim() : '',
+                phone: phone ? String(phone).trim() : null,
+                plan: 'pending',
+                requestedPlan: plan,
+                approvalStatus: 'pending',
+                mustChangePassword: true,
+                planUpdatedAt: null,
                 apiUsage: 0,
-                apiLimit: 10,
+                apiLimit: 0,
                 notificationsEnabled: true,
                 autoRefreshEnabled: false,
                 monitoringFrequency: 'daily',
@@ -119,8 +144,11 @@ export async function setupAuth(app: Express) {
                 whatsappNotifications: false,
             });
 
-            req.session.userId = user.id;
-            res.status(201).json(sanitizeUser(user));
+            res.status(201).json({
+                pendingApproval: true,
+                message: "Solicitação de cadastro enviada! Aguarde a aprovação do administrador para receber sua senha provisória.",
+                user: sanitizeUser(user),
+            });
         } catch (error) {
             console.error("Erro no registro:", error);
             res.status(500).json({ message: "Erro ao criar conta" });
@@ -136,10 +164,25 @@ export async function setupAuth(app: Express) {
                 return res.status(400).json({ message: "Email e senha são obrigatórios" });
             }
 
-            const user = await storage.getUserByEmail(email);
+            const user = await storage.getUserByEmail(String(email).trim().toLowerCase()) ||
+                await storage.getUserByEmail(String(email).trim());
             if (!user) {
                 console.log('❌ User not found:', email);
                 return res.status(401).json({ message: "E-mail ou senha incorretos" });
+            }
+
+            if (user.approvalStatus === 'pending') {
+                return res.status(403).json({
+                    code: "PENDING_APPROVAL",
+                    message: "Seu cadastro está na fila de aprovação do administrador. Você receberá uma senha provisória assim que for aprovado.",
+                });
+            }
+
+            if (user.approvalStatus === 'rejected') {
+                return res.status(403).json({
+                    code: "REJECTED",
+                    message: "Seu cadastro não foi aprovado. Entre em contato com o suporte.",
+                });
             }
 
             const passwordMatch = await comparePasswords(password, user.password);
@@ -148,6 +191,7 @@ export async function setupAuth(app: Express) {
                 return res.status(401).json({ message: "E-mail ou senha incorretos" });
             }
 
+            const updatedUser = await storage.updateUser(user.id, { lastLoginAt: new Date() });
             console.log('✅ Authentication successful for:', email);
 
             // Save session and wait for it to complete
@@ -164,7 +208,7 @@ export async function setupAuth(app: Express) {
                 });
             });
 
-            res.json(sanitizeUser(user));
+            res.json(sanitizeUser(updatedUser));
         } catch (error: any) {
             console.error("❌ Login error:", error);
             console.error("Error stack:", error.stack);
@@ -172,6 +216,46 @@ export async function setupAuth(app: Express) {
                 message: "Erro de conexão. Tente novamente.",
                 details: process.env.NODE_ENV === 'development' ? error.message : undefined
             });
+        }
+    });
+
+    app.post("/api/auth/change-password", isAuthenticated, async (req: any, res) => {
+        try {
+            const userId = req.session.userId;
+            const { currentPassword, newPassword } = req.body;
+
+            if (!currentPassword || !newPassword) {
+                return res.status(400).json({ message: "Informe a senha provisória atual e a nova senha" });
+            }
+
+            if (String(newPassword).length < 8) {
+                return res.status(400).json({ message: "A nova senha deve ter pelo menos 8 caracteres" });
+            }
+
+            if (currentPassword === newPassword) {
+                return res.status(400).json({ message: "A nova senha deve ser diferente da senha provisória" });
+            }
+
+            const user = await storage.getUser(userId);
+            if (!user) {
+                return res.status(401).json({ message: "Usuário não encontrado" });
+            }
+
+            const matches = await comparePasswords(currentPassword, user.password);
+            if (!matches) {
+                return res.status(401).json({ message: "Senha provisória atual incorreta" });
+            }
+
+            const newHash = await hashPassword(newPassword);
+            const updatedUser = await storage.updateUser(userId, {
+                password: newHash,
+                mustChangePassword: false,
+            });
+
+            res.json(sanitizeUser(updatedUser));
+        } catch (error) {
+            console.error("Erro ao alterar senha:", error);
+            res.status(500).json({ message: "Erro ao alterar senha" });
         }
     });
 

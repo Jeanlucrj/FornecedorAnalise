@@ -1,11 +1,12 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { useToast } from "@/hooks/use-toast";
 import { downloadPDF } from "@/lib/pdfExport";
+import { apiRequest } from "@/lib/queryClient";
 import { Building, Eye, Download, RefreshCw } from "lucide-react";
 import { isUnauthorizedError } from "@/lib/authUtils";
 
@@ -20,7 +21,9 @@ interface HistoryTableProps {
 
 export default function HistoryTable({ filters = {} }: HistoryTableProps) {
   const [page, setPage] = useState(1);
+  const [revalidatingId, setRevalidatingId] = useState<string | null>(null);
   const { toast } = useToast();
+  const queryClient = useQueryClient();
   const limit = 10;
 
   const { data: validations, isLoading, error, refetch } = useQuery<any[]>({
@@ -56,12 +59,88 @@ export default function HistoryTable({ filters = {} }: HistoryTableProps) {
     }
   };
 
-  const handleRefreshValidation = (validationId: string) => {
+  const revalidateMutation = useMutation({
+    mutationFn: async (payload: {
+      validationId: string;
+      cnpj: string;
+      category?: string | null;
+      analysisType?: string | null;
+    }) => {
+      const response = await apiRequest('POST', '/api/validate', {
+        cnpj: payload.cnpj,
+        category: payload.category || undefined,
+        analysisType: payload.analysisType === 'quick' ? 'quick' : 'complete',
+      });
+      return response.json();
+    },
+    onSuccess: (data: any) => {
+      queryClient.invalidateQueries({ queryKey: ['/api/auth/user'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/validations'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/dashboard/stats'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/dashboard/recent'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/dashboard/score-distribution'] });
+
+      const newScore = data?.validation?.score;
+      toast({
+        title: "Revalidação concluída",
+        description:
+          typeof newScore === 'number'
+            ? `Consulta atualizada com sucesso. Novo score: ${newScore}/100.`
+            : "Consulta atualizada com sucesso.",
+      });
+    },
+    onError: (error: any) => {
+      if (isUnauthorizedError(error as Error)) {
+        toast({
+          title: "Sessão expirada",
+          description: "Você foi desconectado. Faça login novamente.",
+          variant: "destructive",
+        });
+        setTimeout(() => {
+          window.location.href = "/";
+        }, 500);
+        return;
+      }
+
+      queryClient.invalidateQueries({ queryKey: ['/api/auth/user'] });
+      toast({
+        title: "Erro na Revalidação",
+        description: error?.message || "Não foi possível revalidar este fornecedor.",
+        variant: "destructive",
+      });
+    },
+    onSettled: () => {
+      setRevalidatingId(null);
+    },
+  });
+
+  const handleRefreshValidation = (item: any) => {
+    if (revalidateMutation.isPending) {
+      return;
+    }
+
+    const cnpj = item?.supplier?.cnpj;
+    if (!cnpj) {
+      toast({
+        title: "CNPJ não encontrado",
+        description: "Não foi possível identificar o CNPJ deste fornecedor.",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    setRevalidatingId(item.validation.id);
     toast({
-      title: "Atualização Iniciada",
-      description: "Uma nova validação será realizada para este fornecedor.",
+      title: "Revalidação iniciada",
+      description: `Consultando as fontes oficiais para ${item.supplier?.companyName || cnpj}...`,
     });
-    // In a real implementation, this would trigger a new validation
+
+    revalidateMutation.mutate({
+      validationId: item.validation.id,
+      cnpj,
+      category: item.validation.category,
+      analysisType: item.validation.analysisType,
+    });
   };
 
   const handleViewReport = (validationId: string) => {
@@ -241,10 +320,12 @@ export default function HistoryTable({ filters = {} }: HistoryTableProps) {
                         <Button
                           variant="ghost"
                           size="sm"
-                          onClick={() => handleRefreshValidation(item.validation.id)}
+                          onClick={() => handleRefreshValidation(item)}
+                          disabled={revalidateMutation.isPending}
+                          title="Revalidar fornecedor"
                           data-testid={`button-refresh-${index}`}
                         >
-                          <RefreshCw className="w-4 h-4" />
+                          <RefreshCw className={`w-4 h-4 ${revalidatingId === item.validation.id ? 'animate-spin' : ''}`} />
                         </Button>
                       </div>
                     </td>

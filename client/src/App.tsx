@@ -19,17 +19,26 @@ import NotFound from "@/pages/not-found";
 import AdminLogin from "@/pages/admin-login";
 import AdminDashboard from "@/pages/admin-dashboard";
 import Integrations from "@/pages/integrations";
+import ChangePassword from "@/pages/change-password";
 import { AppFooter } from "@/components/layout/app-footer";
+import { hasActivePlan } from "@shared/plans";
 
 function Router() {
-  const { isAuthenticated } = useAuth();
+  const { user, isAuthenticated, isLoading } = useAuth();
   const [location] = useLocation();
   const isLanding = location === "/" && !isAuthenticated;
+  const needsPasswordChange = isAuthenticated && !isLoading && Boolean(user?.mustChangePassword);
+  const needsPlanSelection = isAuthenticated && !isLoading && !needsPasswordChange && !hasActivePlan(user?.plan);
   const hasSidebar =
-    (location === "/" && isAuthenticated) ||
-    ["/validate", "/history", "/settings", "/profile", "/integrations", "/pricing"].includes(
-      location
-    );
+    !needsPasswordChange &&
+    !needsPlanSelection &&
+    ((location === "/" && isAuthenticated) ||
+      ["/validate", "/history", "/settings", "/profile", "/integrations", "/pricing"].includes(
+        location
+      ));
+
+  const guarded = <T extends React.ComponentType<any>>(Component: T) =>
+    needsPasswordChange ? ChangePassword : needsPlanSelection ? Pricing : Component;
 
   return (
     <div className="min-h-screen flex flex-col bg-background">
@@ -40,17 +49,21 @@ function Router() {
           <Route path="/admin/login" component={AdminLogin} />
           <Route path="/admin/dashboard" component={AdminDashboard} />
           <Route path="/">
-            {() => (isAuthenticated ? <Home /> : <Landing />)}
+            {() => (
+              isAuthenticated
+                ? (needsPasswordChange ? <ChangePassword /> : needsPlanSelection ? <Pricing /> : <Home />)
+                : <Landing />
+            )}
           </Route>
-          <Route path="/validate" component={Validate} />
-          <Route path="/history" component={History} />
-          <Route path="/reports" component={Reports} />
-          <Route path="/settings" component={Settings} />
-          <Route path="/profile" component={Profile} />
-          <Route path="/validation/:id" component={ValidationDetail} />
-          <Route path="/pricing" component={Pricing} />
-          <Route path="/integrations" component={Integrations} />
-          <Route component={NotFound} />
+          <Route path="/validate" component={guarded(Validate)} />
+          <Route path="/history" component={guarded(History)} />
+          <Route path="/reports" component={guarded(Reports)} />
+          <Route path="/settings" component={guarded(Settings)} />
+          <Route path="/profile" component={guarded(Profile)} />
+          <Route path="/validation/:id" component={guarded(ValidationDetail)} />
+          <Route path="/pricing" component={needsPasswordChange ? ChangePassword : Pricing} />
+          <Route path="/integrations" component={guarded(Integrations)} />
+          <Route component={needsPasswordChange ? ChangePassword : needsPlanSelection ? Pricing : NotFound} />
         </Switch>
       </div>
       {!isLanding && <AppFooter withSidebarOffset={hasSidebar} />}

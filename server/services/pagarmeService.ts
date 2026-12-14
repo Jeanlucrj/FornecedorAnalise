@@ -67,7 +67,7 @@ export class PagarmeService {
 
         const cleanCpf = customer.cpf?.replace(/\D/g, '') || '';
         const customerType = cleanCpf.length > 11 ? 'corporation' : 'individual';
-        const customerName = (customer.name || 'Cliente FornecedorFlow').trim();
+        const customerName = (customer.name || 'Cliente e-Supplier').trim();
 
         // Pagar.me requires at least two names (name and surname)
         const finalName = customerName.split(' ').length < 2 ? `${customerName} Silva` : customerName;
@@ -98,7 +98,7 @@ export class PagarmeService {
             items: [
                 {
                     amount: Math.round(amount),
-                    description: 'Upgrade de Plano - FornecedorFlow',
+                    description: 'Upgrade de Plano - e-Supplier',
                     quantity: 1,
                     code: `item_${Date.now()}`,
                     category: 'service',
@@ -106,7 +106,7 @@ export class PagarmeService {
             ],
             customer: {
                 name: finalName,
-                email: customer.email || 'contato@fornecedorflow.com.br',
+                email: customer.email || 'contato@e-supplier.com.br',
                 type: customerType,
                 document: cleanCpf,
                 code: `cust_${userId_for_code}`,
@@ -138,7 +138,7 @@ export class PagarmeService {
                     additionalInformation: [
                         {
                             name: 'Plano',
-                            value: metadata?.planName || 'Upgrade FornecedorFlow'
+                            value: metadata?.planName || 'Upgrade e-Supplier'
                         }
                     ]
                 },

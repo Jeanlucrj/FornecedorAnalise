@@ -79,7 +79,7 @@ class CNPJService {
         timeout: 15000,
         headers: {
           'Accept': 'application/json',
-          'User-Agent': 'ValidaFornecedor/1.0',
+          'User-Agent': 'e-Supplier/1.0',
         },
       });
 
@@ -325,6 +325,8 @@ class CNPJService {
         judicialRecoveryDetails: response.judicialRecoveryDetails,
         judicialRecoverySource: response.judicialRecoverySource,
         judicialRecoveryReceiptUrl: response.judicialRecoveryReceiptUrl,
+        checkedSources: response.checkedSources || [],
+        unavailableSources: response.unavailableSources || [],
         serasaScore: response.serasaScore ?? null,
         source: response.source || 'financial-analysis',
       };
@@ -338,6 +340,8 @@ class CNPJService {
         bankruptciesVerified: false,
         judicialRecovery: false,
         judicialRecoveryVerified: false,
+        checkedSources: [],
+        unavailableSources: [],
         serasaScore: null,
         source: 'financial-api-fallback',
       };
@@ -376,9 +380,17 @@ class CNPJService {
         }
       }
 
-      if (recoveryData.recoveryState === 'indication' || recoveryData.recoveryState === 'closure_indicated' || recoveryData.recoveryState === 'conflicting') {
+      if (
+        recoveryData.recoveryState === 'confirmed' ||
+        recoveryData.recoveryState === 'indication' ||
+        recoveryData.recoveryState === 'closure_indicated' ||
+        recoveryData.recoveryState === 'conflicting'
+      ) {
         processes.push({
-          type: 'Histórico ou indício de recuperação judicial',
+          type:
+            recoveryData.recoveryState === 'confirmed'
+              ? 'Recuperação Judicial'
+              : 'Histórico ou indício de recuperação judicial',
           court: recoveryData.source,
           status: recoveryData.details || 'Detectada em fontes oficiais',
         });
@@ -409,8 +421,17 @@ class CNPJService {
 
     try {
       const recoveryData = await judicialRecoveryService.checkJudicialRecovery(cleanCnpj);
-      const isInJudicialRecovery = recoveryData.recoveryState === 'confirmed';
+      const isInJudicialRecovery = Boolean(
+        recoveryData.isInRecovery ||
+        recoveryData.recoveryState === 'confirmed' ||
+        recoveryData.recoveryState === 'indication'
+      );
       const isBankrupt = recoveryData.isBankrupt || (recoveryData.bankruptcies?.length || 0) > 0;
+      const hasOfficialCheck = Boolean(
+        recoveryData.courtDatabaseVerified ||
+        recoveryData.cvmVerified ||
+        recoveryData.rfVerified
+      );
 
       console.log(`🔍 Automated judicial recovery detection: ${recoveryData.recoveryState ?? 'unknown'} (Falência: ${isBankrupt ? 'SIM' : 'NÃO'})`);
       if (recoveryData.detectedBy.length > 0) {
@@ -422,15 +443,17 @@ class CNPJService {
         protestsVerified: false,
         bankruptcies: recoveryData.bankruptcies || [],
         isBankrupt,
-        bankruptciesVerified: Boolean(isBankrupt || recoveryData.courtDatabaseVerified),
+        bankruptciesVerified: Boolean(isBankrupt || hasOfficialCheck),
         judicialRecovery: isInJudicialRecovery,
         judicialRecoveryVerified: Boolean(
-          isInJudicialRecovery || recoveryData.recoveryState === 'no_record'
+          isInJudicialRecovery || recoveryData.recoveryState === 'no_record' || hasOfficialCheck
         ),
         judicialRecoveryState: recoveryData.recoveryState,
         judicialRecoveryDetails: recoveryData.details,
         judicialRecoverySource: recoveryData.detectedBy.join(', ') || recoveryData.source,
         judicialRecoveryReceiptUrl: recoveryData.receiptUrl,
+        checkedSources: recoveryData.checkedSources || [],
+        unavailableSources: recoveryData.unavailableSources || [],
         serasaScore: null,
         source: recoveryData.source,
         detectionSources: recoveryData.detectedBy,

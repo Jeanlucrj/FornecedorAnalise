@@ -6,6 +6,7 @@ import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
+import { useAuth } from "@/hooks/useAuth";
 import { apiRequest } from "@/lib/queryClient";
 import { formatCNPJ, isValidCNPJ } from "@/lib/cnpjUtils";
 import { isUnauthorizedError } from "@/lib/authUtils";
@@ -26,7 +27,9 @@ export default function ValidationForm({
   const [name, setName] = useState("");
   const [category, setCategory] = useState("");
   const { toast } = useToast();
+  const { user } = useAuth();
   const queryClient = useQueryClient();
+  const limitReached = !!user && (user.apiUsage ?? 0) >= (user.apiLimit ?? 0);
 
   const validateMutation = useMutation({
     mutationFn: async (data: { cnpj: string; name?: string; category?: string }) => {
@@ -61,7 +64,8 @@ export default function ValidationForm({
       }
 
       // Handle limit exceeded
-      if (error.message.includes("Limite de consultas excedido") || (error as any).code === "LIMIT_EXCEEDED") {
+      if (error.message.includes("Limite de consultas excedido") || error.message.includes("Limite mensal de consultas excedido") || (error as any).code === "LIMIT_EXCEEDED") {
+        queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
         toast({
           title: "Limite Atingido",
           description: "Você atingiu o limite de consultas do seu plano. Faça upgrade para continuar!",
@@ -87,6 +91,20 @@ export default function ValidationForm({
   });
 
   const handleValidate = () => {
+    if (limitReached) {
+      toast({
+        title: "Limite Atingido",
+        description: `Você utilizou todas as ${user?.apiLimit ?? 0} consultas do seu plano. Faça upgrade para continuar!`,
+        variant: "destructive",
+        action: (
+          <Button variant="outline" size="sm" onClick={() => window.location.href = '/pricing'}>
+            Ver Planos
+          </Button>
+        ),
+      });
+      return;
+    }
+
     if (!cnpj.trim()) {
       toast({
         title: "CNPJ Obrigatório",
@@ -195,9 +213,23 @@ export default function ValidationForm({
               </div>
             </div>
 
+            {limitReached && (
+              <div
+                className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2"
+                data-testid="alert-limit-reached"
+              >
+                <span>
+                  Limite mensal atingido ({user?.apiUsage ?? 0}/{user?.apiLimit ?? 0} consultas utilizadas). Faça upgrade para realizar novas validações.
+                </span>
+                <Button variant="outline" size="sm" onClick={() => window.location.href = '/pricing'}>
+                  Ver Planos
+                </Button>
+              </div>
+            )}
+
             <Button
               onClick={handleValidate}
-              disabled={isValidating}
+              disabled={isValidating || limitReached}
               className="w-full py-4 text-lg font-semibold"
               data-testid="button-start-analysis"
             >

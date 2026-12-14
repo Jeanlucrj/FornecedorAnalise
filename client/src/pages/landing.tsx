@@ -31,6 +31,7 @@ import { useLocation } from "wouter";
 import { useState } from "react";
 import CheckoutDialog from "@/components/CheckoutDialog";
 import { useAuth } from "@/hooks/useAuth";
+import { BrandLogo } from "@/components/ui/brand-logo";
 
 export default function Landing() {
   const { user } = useAuth();
@@ -40,7 +41,7 @@ export default function Landing() {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const apiOrigin =
-    typeof window !== "undefined" ? window.location.origin : "https://api.validafornecedor.com.br";
+    typeof window !== "undefined" ? window.location.origin : "https://api.e-supplier.com.br";
 
   const copySnippet = (key: string, text: string) => {
     if (typeof navigator !== "undefined" && navigator.clipboard) {
@@ -77,7 +78,7 @@ apiKey: <SAP_ARIBA_APPLICATION_KEY>
         { "fieldName": "FIELD_01", "fieldValue": "92" },
         { "fieldName": "FIELD_02", "fieldValue": "APPROVE" },
         { "fieldName": "FIELD_03", "fieldValue": "LOW" },
-        { "fieldName": "FIELD_04", "fieldValue": "FornecedorFlow Score=92/100 Status=APPROVED Decisao=APPROVE CNPJ=33000167000101" }
+        { "fieldName": "FIELD_04", "fieldValue": "e-Supplier Score=92/100 Status=APPROVED Decisao=APPROVE CNPJ=33000167000101" }
       ]
     }
   ]
@@ -133,7 +134,7 @@ tenantId: 01,01
   "A2_MSBLQL": "2",
   "A2_XSCORE": 92,
   "A2_XSTATUS": "APPROVE",
-  "A2_XOBS": "FornecedorFlow Score=92/100 Status=APPROVED Decisao=APPROVE"
+  "A2_XOBS": "e-Supplier Score=92/100 Status=APPROVED Decisao=APPROVE"
 }`;
 
   const sankhyaCurl = `curl -X POST "${apiOrigin}/api/v1/validate" \\
@@ -169,10 +170,10 @@ Authorization: Bearer <TOKEN_GATEWAY>
   }
 }`;
 
-  const webhookVerifySnippet = `// Verificação da assinatura enviada em X-FornecedorFlow-Signature
+  const webhookVerifySnippet = `// Verificação da assinatura enviada em X-ESupplier-Signature
 import crypto from "node:crypto";
 
-const signature = req.headers["x-fornecedorflow-signature"]; // sha256=<hex>
+const signature = req.headers["x-esupplier-signature"]; // sha256=<hex>
 const expected =
   "sha256=" +
   crypto.createHmac("sha256", process.env.WEBHOOK_SECRET!).update(rawBody).digest("hex");
@@ -208,12 +209,7 @@ const valid = crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expecte
       <nav className="bg-card border-b border-border sticky top-0 z-50">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex justify-between items-center h-16">
-            <div className="flex items-center space-x-2">
-              <div className="w-8 h-8 bg-primary rounded-lg flex items-center justify-center">
-                <Shield className="w-5 h-5 text-primary-foreground" />
-              </div>
-              <span className="text-xl font-bold text-foreground">ValidaFornecedor</span>
-            </div>
+            <BrandLogo size="md" />
             <div className="hidden md:flex items-center space-x-6 text-sm font-medium">
               <a href="#recursos" className="text-muted-foreground hover:text-foreground transition-colors">
                 Recursos
@@ -1200,8 +1196,8 @@ const valid = crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expecte
                         Eventos suportados: <code className="bg-muted px-1 rounded">validation.completed</code>,{" "}
                         <code className="bg-muted px-1 rounded">supplier.critical_risk</code> e{" "}
                         <code className="bg-muted px-1 rounded">monitoring.status_changed</code> com headers{" "}
-                        <code className="bg-muted px-1 rounded">X-FornecedorFlow-Event</code> e{" "}
-                        <code className="bg-muted px-1 rounded">X-FornecedorFlow-Signature</code>.
+                        <code className="bg-muted px-1 rounded">X-ESupplier-Event</code> e{" "}
+                        <code className="bg-muted px-1 rounded">X-ESupplier-Signature</code>.
                       </p>
                     </div>
                   </div>
@@ -1312,7 +1308,7 @@ const valid = crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expecte
               </CardHeader>
               <CardContent>
                 <ul className="space-y-2 text-sm text-muted-foreground">
-                  <li>• 10 validações/mês</li>
+                  <li>• 5 validações/mês</li>
                   <li>• Relatórios básicos</li>
                   <li>• Suporte por email</li>
                 </ul>
@@ -1422,14 +1418,11 @@ const valid = crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expecte
       <footer className="bg-card border-t border-border py-12">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex flex-col md:flex-row justify-between items-center">
-            <div className="flex items-center space-x-2 mb-4 md:mb-0">
-              <div className="w-8 h-8 bg-primary rounded-lg flex items-center justify-center">
-                <Shield className="w-5 h-5 text-primary-foreground" />
-              </div>
-              <span className="text-xl font-bold text-foreground">ValidaFornecedor</span>
+            <div className="mb-4 md:mb-0">
+              <BrandLogo size="sm" showTagline />
             </div>
             <div className="text-sm text-muted-foreground">
-              © {new Date().getFullYear()} ValidaFornecedor. Todos os direitos reservados.
+              © {new Date().getFullYear()} e-Supplier. Todos os direitos reservados.
             </div>
           </div>
 

@@ -1,0 +1,45 @@
+<svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="esupplier-fav-bg" x1="6" y1="4" x2="42" y2="44" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0F172A" />
+      <stop offset="52%" stop-color="#1D4ED8" />
+      <stop offset="100%" stop-color="#2563EB" />
+    </linearGradient>
+    <linearGradient id="esupplier-fav-sheen" x1="8" y1="6" x2="36" y2="30" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+    </linearGradient>
+    <linearGradient id="esupplier-fav-check" x1="17" y1="26" x2="36" y2="16" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34D399" />
+      <stop offset="100%" stop-color="#06B6D4" />
+    </linearGradient>
+  </defs>
+  <path
+    d="M24 3 L41 12.5 C42.5 13.3 43.5 15 43.5 16.8 V31.2 C43.5 33 42.5 34.7 41 35.5 L24 45 L7 35.5 C5.5 34.7 4.5 33 4.5 31.2 V16.8 C4.5 15 5.5 13.3 7 12.5 Z"
+    fill="url(#esupplier-fav-bg)"
+  />
+  <path
+    d="M24 3 L41 12.5 C42.5 13.3 43.5 15 43.5 16.8 V21.5 C32 25 18 28 4.5 24 V16.8 C4.5 15 5.5 13.3 7 12.5 Z"
+    fill="url(#esupplier-fav-sheen)"
+  />
+  <path
+    d="M24 3 L41 12.5 C42.5 13.3 43.5 15 43.5 16.8 V31.2 C43.5 33 42.5 34.7 41 35.5 L24 45 L7 35.5 C5.5 34.7 4.5 33 4.5 31.2 V16.8 C4.5 15 5.5 13.3 7 12.5 Z"
+    stroke="#60A5FA"
+    stroke-opacity="0.45"
+    stroke-width="1.25"
+  />
+  <path
+    d="M28.5 30.8 C26.6 32.8 23.8 33.7 20.9 33.3 C16.6 32.7 13.7 28.9 14.2 24.3 C14.7 19.7 18.4 16.4 22.9 16.6 C26.1 16.7 28.8 18.7 29.8 21.7"
+    stroke="#FFFFFF"
+    stroke-width="3.4"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <path
+    d="M15.2 24.8 H25.2 L28.4 27.6 L35.6 17.8"
+    stroke="url(#esupplier-fav-check)"
+    stroke-width="3.4"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+</svg>

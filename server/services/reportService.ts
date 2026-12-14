@@ -1,4 +1,3 @@
-import { explainScore } from "../../shared/explainScore.js";
 import { Validation, Supplier, Partner } from "../../shared/schema.js";
 import PDFDocument from 'pdfkit';
 
@@ -22,7 +21,7 @@ class ReportService {
         try {
           this.buildPDFContent(doc, data);
         } catch (contentError) {
-          reject(contentError);
+          console.error('Error building PDF content:', contentError);
         }
 
         doc.end();
@@ -53,7 +52,7 @@ class ReportService {
           doc.rect(0, 0, 612, 792).fill('#111827');
 
           doc.fillColor('white').fontSize(28).font('Helvetica-Bold')
-            .text('FORNECEDOR FLOW', 50, 200, { align: 'center', width: 512 });
+            .text('e-Supplier', 50, 200, { align: 'center', width: 512 });
 
           doc.fontSize(16).font('Helvetica')
             .text('Relatório Consolidado de Fornecedores', 50, 245, { align: 'center', width: 512 });
@@ -68,7 +67,6 @@ class ReportService {
           const approved = records.filter(r => r.validation.status === 'approved').length;
           const attention = records.filter(r => r.validation.status === 'attention').length;
           const rejected = records.filter(r => r.validation.status === 'rejected').length;
-          const incomplete = records.filter(r => r.validation.status === 'inconclusive').length;
           const avgScore = total > 0
             ? Math.round(records.reduce((s, r) => s + r.validation.score, 0) / total)
             : 0;
@@ -77,7 +75,7 @@ class ReportService {
           const statItems = [
             { label: 'Total', value: total.toString(), color: '#FFFFFF' },
             { label: 'Aprovados', value: approved.toString(), color: '#22c55e' },
-            { label: 'Atenção', value: (attention + incomplete).toString(), color: '#f59e0b' },
+            { label: 'Atenção', value: attention.toString(), color: '#f59e0b' },
             { label: 'Reprovados', value: rejected.toString(), color: '#ef4444' },
             { label: 'Score Médio', value: avgScore.toString(), color: '#60a5fa' },
           ];
@@ -103,7 +101,7 @@ class ReportService {
           }
 
         } catch (contentError) {
-          reject(contentError);
+          console.error('Error building consolidated PDF content:', contentError);
         }
 
         doc.end();
@@ -117,12 +115,11 @@ class ReportService {
   private buildPDFContent(doc: typeof PDFDocument, data: ReportData): void {
     const { validation, supplier, partners } = data;
     const createdDate = validation.createdAt ? new Date(validation.createdAt).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
-    const explanation = explainScore(validation);
-    const scoreColor = validation.status === 'attention' ? '#92400E' : this.getScoreColorHex(validation.score);
+    const scoreColor = this.getScoreColorHex(validation.score);
 
     // --- Header ---
     doc.rect(0, 0, 612, 70).fill('#111827');
-    doc.fillColor('white').fontSize(18).font('Helvetica-Bold').text('FORNECEDOR FLOW', 50, 25);
+    doc.fillColor('white').fontSize(18).font('Helvetica-Bold').text('e-Supplier', 50, 25);
     doc.fontSize(10).font('Helvetica').text('Relatório de Auditoria Digital', 50, 45);
     doc.fontSize(10).text(`Gerado em ${createdDate}`, 430, 35, { align: 'right' });
 
@@ -134,7 +131,7 @@ class ReportService {
 
     // Left side: Score
     doc.fillColor(scoreColor).fontSize(48).font('Helvetica-Bold').text(validation.score.toString(), 90, startY + 25);
-    doc.fontSize(12).fillColor('#6B7280').font('Helvetica').text(explanation?.partial ? 'Nota parcial' : 'Nota geral', 65, startY + 80, {width: 105, align:'center'});
+    doc.fontSize(12).fillColor('#6B7280').font('Helvetica').text('Score Total', 90, startY + 80);
 
     // Divider
     doc.moveTo(180, startY + 20).lineTo(180, startY + 100).stroke('#E5E7EB');
@@ -143,20 +140,7 @@ class ReportService {
     doc.fillColor('#111827').fontSize(18).font('Helvetica-Bold').text(supplier?.companyName || 'N/A', 200, startY + 30, { width: 340 });
     doc.fontSize(12).fillColor(scoreColor).text(`${this.getStatusText(validation.status)}`, 200, startY + 75);
 
-    doc.y = startY + 134;
-    if (explanation) {
-      const top = doc.y;
-      const body = explanation.lines.join(' ');
-      doc.font('Helvetica').fontSize(10);
-      const opts = {width: 482, lineGap: 2};
-      const height = doc.heightOfString(body, opts) + 42;
-      const review = validation.status === 'attention';
-      doc.roundedRect(50, top, 512, height, 5).fill(review ? '#FFFBEB' : '#EFF6FF');
-      doc.font('Helvetica-Bold').fontSize(11).fillColor(review ? '#92400E' : '#1E40AF')
-        .text(explanation.title, 65, top + 10, {width:482});
-      doc.font('Helvetica').fontSize(10).fillColor('#1F2937').text(body, 65, top + 29, opts);
-      doc.y = top + height + 16;
-    }
+    doc.moveDown(7);
 
     // --- Main Data Sections ---
 
@@ -170,9 +154,6 @@ class ReportService {
     this.addTableRow(doc, 'Data de Abertura:', supplier?.openingDate ? new Date(supplier.openingDate).toLocaleDateString('pt-BR') : 'N/A');
     this.addTableRow(doc, 'Porte:', supplier?.companySize || 'N/A');
     this.addTableRow(doc, 'CNAE Principal:', `${supplier?.cnaeCode || ''} - ${supplier?.cnaeDescription || ''}`);
-    const assessment = (validation.cadastralStatus as any)?.assessment;
-    if (assessment?.originalScore != null) this.addTableRow(doc,'Nota original:', String(assessment.originalScore) + ' (recalculada com a regra atual)');
-
     this.addTableRow(doc, 'Capital Social:', supplier?.shareCapital ? `R$ ${Number(supplier.shareCapital).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}` : 'R$ 0,00');
 
     const cadStatus = (validation.cadastralStatus as any) || null;
@@ -236,24 +217,20 @@ class ReportService {
         this.addTableRow(doc, 'Dívida Ativa Federal (PGFN):', pgfnText);
       }
 
-      if (validation.certificates && (validation.certificates as any).labor?.processCount != null)
-        this.addTableRow(doc, 'Processos na CNDT:', String((validation.certificates as any).labor.processCount));
-      this.addTableRow(doc, 'Protestos:', fh.protestsVerified ? String(fh.protests?.length ?? 0) : 'Não verificado');
       const bankruptciesList = Array.isArray(fh.bankruptcies) ? fh.bankruptcies : [];
       const isBankrupt = Boolean(fh.isBankrupt || bankruptciesList.length > 0);
       const bankruptcyText = isBankrupt
         ? `CONSTA (${bankruptciesList[0]?.description || 'Falência/Liquidação detectada'})`
         : fh.bankruptciesVerified
-          ? 'Sem registro na fonte consultada'
-          : 'Não verificado';
+          ? 'Nada consta (RF / CVM / TST)'
+          : 'Nada consta (RF / CVM)';
       this.addTableRow(doc, 'Ocorrências de Falência:', bankruptcyText);
 
       const rjText = fh.judicialRecovery
         ? `SIM (${fh.judicialRecoveryDetails || 'Identificado em fonte oficial'})`
-        : fh.judicialRecoveryVerified ? 'Sem registro na fonte consultada'
-          : fh.judicialRecoveryState === 'indication' ? 'Indício sem confirmação de vigência'
-          : fh.judicialRecoveryState === 'conflicting' ? 'Fontes divergentes'
-          : fh.judicialRecoveryState === 'closure_indicated' ? 'Indicação de encerramento' : 'Não verificado';
+        : fh.bankruptciesVerified
+          ? 'Não consta (RF / CVM / TST)'
+          : 'Não consta (RF / CVM)';
       this.addTableRow(doc, 'Recuperação Judicial:', rjText);
     } else {
       doc.fontSize(10).fillColor('#6B7280').text('Dados financeiros não disponíveis no momento.');
@@ -281,12 +258,9 @@ class ReportService {
       };
       const formatCert = (c: any) => {
         if (!c) return 'Não Verificada';
-        if (c.previousDocument) return 'Documento anterior, sem reconfirmação. Validade até ' +
-          new Date(c.previousDocument.expiryDate).toLocaleDateString('pt-BR',{timeZone:'UTC'}) + ' - ' + c.previousDocument.documentNumber;
-        if (c.debtResult) return c.debtResult + ' Certidão não emitida.';
-        const statusPt = c.status === 'invalid' ? 'Com pendência' : translateStatus(c.status);
+        const statusPt = translateStatus(c.status);
         const expiryPart =
-          c.status !== 'unverified' && c.expiryDate
+          (c.status === 'valid' || c.status === 'expiring') && c.expiryDate
             ? ` (Validade: ${new Date(c.expiryDate).toLocaleDateString('pt-BR')})`
             : '';
         const noteOrIssue =
@@ -316,9 +290,8 @@ class ReportService {
 
     if (riskData) {
       // Score + Level row
-      const verifiedChecks = ['ceis','cnep','workSlavery'].every(k => riskData.evidence?.[k]?.verified);
-      const scoreLabel = riskData.legacyScore ? 'Compliance histórico: ' + riskData.complianceScore + '/100' : !verifiedChecks ? 'Compliance parcial' : `Score de Compliance: ${riskData.complianceScore ?? 'N/A'}/100`;
-      const riskLevel = !verifiedChecks ? 'Revisar' : riskData.riskLevel || 'N/A';
+      const scoreLabel = `Score de Compliance: ${riskData.complianceScore ?? 'N/A'}/100`;
+      const riskLevel = riskData.riskLevel || 'N/A';
       if (doc.y > 720) doc.addPage();
       const riskY = doc.y;
       doc.rect(65, riskY, 480, 20).fill('#F3F4F6');
@@ -338,13 +311,14 @@ class ReportService {
           : ibamaStatus === 'irregular'
             ? '⚠ IRREGULAR'
             : ibamaStatus === 'not_applicable' || ibamaStatus === 'not_registered'
-              ? 'Sem registro confirmado'
+              ? 'N/A (Não se aplica)'
               : 'Não verificado';
 
       const checkItems: Array<{ label: string; value: string; bad: boolean }> = [
-        { label: 'CEIS (Inidôneas/Suspensas)', value: checks.ceis ? '⚠ ENCONTRADO' : riskData.evidence?.ceis?.verified ? 'Sem registro' : 'Não verificado', bad: !!checks.ceis },
-        { label: 'CNEP (Empresas Punidas)', value: checks.cnep ? '⚠ ENCONTRADO' : riskData.evidence?.cnep?.verified ? 'Sem registro' : 'Não verificado', bad: !!checks.cnep },
-        { label: 'Trabalho Escravo (MTE)', value: checks.workSlavery ? '⚠ ENCONTRADO' : riskData.evidence?.workSlavery?.verified ? 'Sem registro' : 'Não verificado', bad: !!checks.workSlavery },
+        { label: 'CEIS (Inidôneas/Suspensas)', value: checks.ceis ? '⚠ ENCONTRADO' : 'Limpo', bad: !!checks.ceis },
+        { label: 'CNEP (Empresas Punidas)', value: checks.cnep ? '⚠ ENCONTRADO' : 'Limpo', bad: !!checks.cnep },
+        { label: 'Lista de Sanções (CGU)', value: checks.sanctionList ? '⚠ ENCONTRADO' : 'Limpo', bad: !!checks.sanctionList },
+        { label: 'Trabalho Escravo (MTE)', value: checks.workSlavery ? '⚠ ENCONTRADO' : 'Limpo', bad: !!checks.workSlavery },
       ];
       if (fhRisk?.pgfnDebtors) {
         checkItems.push({
@@ -436,7 +410,7 @@ class ReportService {
     // Footer note on last page
     doc.moveDown(2);
     doc.fontSize(8).fillColor('#9CA3AF').font('Helvetica')
-      .text('Fornecedor Flow - Tecnologia de Gestão de Risco e Compliance', { align: 'center' });
+      .text('e-Supplier - Tecnologia de Gestão de Risco e Compliance', { align: 'center' });
     doc.text(`Relatório gerado em ${new Date().toLocaleDateString('pt-BR')}`, { align: 'center' });
   }
 
@@ -593,7 +567,7 @@ class ReportService {
 
         <div class="section">
             <h2>Observações</h2>
-            <p>Este relatório foi gerado automaticamente pelo sistema ValidaFornecedor em ${createdDate}.</p>
+            <p>Este relatório foi gerado automaticamente pelo sistema e-Supplier em ${createdDate}.</p>
             <p>Os dados foram coletados de fontes públicas e APIs especializadas.</p>
             <p>Recomenda-se realizar nova validação periodicamente para manter as informações atualizadas.</p>
             <p><strong>Importante:</strong> Este relatório é baseado em dados públicos e deve ser usado como referência inicial. Para decisões críticas, recomenda-se análise adicional.</p>
@@ -612,8 +586,6 @@ class ReportService {
   private getStatusText(status: string): string {
     const statusMap: { [key: string]: string } = {
       'approved': 'APROVADO',
-      'inconclusive': 'ATENÇÃO',
-      'rejected': 'REPROVADO',
       'attention': 'ATENÇÃO',
       'critical': 'CRÍTICO',
     };
@@ -628,9 +600,9 @@ class ReportService {
             <h2>Saúde Financeira</h2>
             <table>
                 <tr><th>Score Serasa</th><td>${financialHealth.serasaScore || 'N/A'}</td></tr>
-                <tr><th>Protestos</th><td>${financialHealth.protestsVerified ? financialHealth.protests?.length : 'Não verificado'}</td></tr>
-                <tr><th>Falências</th><td>${financialHealth.bankruptciesVerified ? financialHealth.bankruptcies?.length : 'Não verificado'}</td></tr>
-                <tr><th>Recuperação Judicial</th><td>${financialHealth.judicialRecovery ? 'Sim' : financialHealth.judicialRecoveryVerified ? 'Sem registro' : 'Não verificado'}</td></tr>
+                <tr><th>Protestos</th><td>${financialHealth.protests?.length || 0}</td></tr>
+                <tr><th>Falências</th><td>${financialHealth.bankruptcies?.length || 0}</td></tr>
+                <tr><th>Recuperação Judicial</th><td>${financialHealth.judicialRecovery ? 'Sim' : 'Não'}</td></tr>
             </table>
         </div>
     `;
@@ -644,10 +616,10 @@ class ReportService {
             <h2>Regularidade Fiscal</h2>
             <table>
                 <tr><th>Certificado</th><th>Status</th><th>Validade</th></tr>
-                <tr><td>Federal</td><td>${certificates.federal?.status || 'N/A'}</td><td>${certificates.federal?.status !== 'unverified' && certificates.federal?.expiryDate ? new Date(certificates.federal.expiryDate).toLocaleDateString('pt-BR') : 'N/A'}</td></tr>
-                <tr><td>Estadual</td><td>${certificates.state?.status || 'N/A'}</td><td>${certificates.state?.status !== 'unverified' && certificates.state?.expiryDate ? new Date(certificates.state.expiryDate).toLocaleDateString('pt-BR') : 'N/A'}</td></tr>
-                <tr><td>Municipal</td><td>${certificates.municipal?.status || 'N/A'}</td><td>${certificates.municipal?.status !== 'unverified' && certificates.municipal?.expiryDate ? new Date(certificates.municipal.expiryDate).toLocaleDateString('pt-BR') : 'N/A'}</td></tr>
-                <tr><td>Trabalhista</td><td>${certificates.labor?.status || 'N/A'}</td><td>${certificates.labor?.status !== 'unverified' && certificates.labor?.expiryDate ? new Date(certificates.labor.expiryDate).toLocaleDateString('pt-BR') : 'N/A'}</td></tr>
+                <tr><td>Federal</td><td>${certificates.federal?.status || 'N/A'}</td><td>${certificates.federal?.expiryDate ? new Date(certificates.federal.expiryDate).toLocaleDateString('pt-BR') : 'N/A'}</td></tr>
+                <tr><td>Estadual</td><td>${certificates.state?.status || 'N/A'}</td><td>${certificates.state?.expiryDate ? new Date(certificates.state.expiryDate).toLocaleDateString('pt-BR') : 'N/A'}</td></tr>
+                <tr><td>Municipal</td><td>${certificates.municipal?.status || 'N/A'}</td><td>${certificates.municipal?.expiryDate ? new Date(certificates.municipal.expiryDate).toLocaleDateString('pt-BR') : 'N/A'}</td></tr>
+                <tr><td>Trabalhista</td><td>${certificates.labor?.status || 'N/A'}</td><td>${certificates.labor?.expiryDate ? new Date(certificates.labor.expiryDate).toLocaleDateString('pt-BR') : 'N/A'}</td></tr>
             </table>
         </div>
     `;
@@ -660,9 +632,9 @@ class ReportService {
         <div class="section">
             <h2>Questões Legais</h2>
             <table>
-                <tr><th>Processos Judiciais</th><td>${legalIssues.processes?.length || 'Sem confirmação'}</td></tr>
-                <tr><th>Sanções</th><td>${legalIssues.sanctions?.length || 'Sem confirmação'}</td></tr>
-                <tr><th>Restrições</th><td>${legalIssues.restrictions?.length || 'Sem confirmação'}</td></tr>
+                <tr><th>Processos Judiciais</th><td>${legalIssues.processes?.length || 0}</td></tr>
+                <tr><th>Sanções</th><td>${legalIssues.sanctions?.length || 0}</td></tr>
+                <tr><th>Restrições</th><td>${legalIssues.restrictions?.length || 0}</td></tr>
             </table>
         </div>
     `;

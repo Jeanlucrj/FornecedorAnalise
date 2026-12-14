@@ -1,6 +1,6 @@
+import { useState } from "react";
 import { CertificateGrid } from "@/components/validation/certificate-grid";
 import { FinancialFindings, ComplianceFindings, Coverage } from "@/components/validation/evidence";
-import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { StatusBadge } from "@/components/ui/status-badge";

@@ -1,13 +1,13 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import axios from 'axios';
 
-type Billing = { cents: number; requests: Array<{service: string; code: number; cents: number}> };
+type Billing = { cents: number; requests: Array<{ service: string; code: number; cents: number }> };
 const billing = new AsyncLocalStorage<Billing>();
 
 export async function withBilling<T>(action: () => Promise<T>) {
-  const usage: Billing = {cents: 0, requests: []};
+  const usage: Billing = { cents: 0, requests: [] };
   const result = await billing.run(usage, action);
-  return {result, usage};
+  return { result, usage };
 }
 
 export interface InfosimplesResponse {
@@ -72,7 +72,7 @@ async function executeInfosimplesRequest(
       const amount = Number(String(header.price ?? 0).replace(',', '.'));
       const cents = billable && Number.isFinite(amount) ? Math.round(amount * 100) : 0;
       usage.cents += cents;
-      usage.requests.push({service: servicePath, code, cents});
+      usage.requests.push({ service: servicePath, code, cents });
     }
 
     console.log(

@@ -56,6 +56,100 @@ router.get('/api/admin/users', isAdminAuthenticated, async (req, res) => {
   }
 });
 
+// Get pending approval users queue (MUST be before /:userId route)
+router.get('/api/admin/users/pending', isAdminAuthenticated, async (req, res) => {
+  try {
+    const result = await adminService.getPendingUsers();
+
+    await logAdminActivity(
+      (req.session as any).adminId,
+      'view_pending_users',
+      'users',
+      undefined,
+      { total: result.total },
+      req
+    );
+
+    res.json(result);
+  } catch (error: any) {
+    console.error('Error getting pending users:', error);
+    res.status(500).json({ error: 'Erro ao obter fila de usuários pendentes' });
+  }
+});
+
+// Approve user and generate provisional password
+router.post('/api/admin/users/:userId/approve', isAdminAuthenticated, async (req, res) => {
+  try {
+    const { userId } = req.params;
+    const { plan } = req.body || {};
+    const result = await adminService.approveUserAndGeneratePassword(userId, plan);
+
+    await logAdminActivity(
+      (req.session as any).adminId,
+      'approve_user',
+      'user',
+      userId,
+      { plan: result.user.plan },
+      req
+    );
+
+    res.json(result);
+  } catch (error: any) {
+    console.error('Error approving user:', error);
+    res.status(error.message === 'Usuário não encontrado' ? 404 : 500).json({
+      error: error.message || 'Erro ao aprovar usuário',
+    });
+  }
+});
+
+// Reject user
+router.post('/api/admin/users/:userId/reject', isAdminAuthenticated, async (req, res) => {
+  try {
+    const { userId } = req.params;
+    const user = await adminService.rejectUser(userId);
+
+    await logAdminActivity(
+      (req.session as any).adminId,
+      'reject_user',
+      'user',
+      userId,
+      undefined,
+      req
+    );
+
+    res.json({ user });
+  } catch (error: any) {
+    console.error('Error rejecting user:', error);
+    res.status(error.message === 'Usuário não encontrado' ? 404 : 500).json({
+      error: error.message || 'Erro ao rejeitar usuário',
+    });
+  }
+});
+
+// Generate new provisional password for an existing user
+router.post('/api/admin/users/:userId/reset-password', isAdminAuthenticated, async (req, res) => {
+  try {
+    const { userId } = req.params;
+    const result = await adminService.generateNewProvisionalPassword(userId);
+
+    await logAdminActivity(
+      (req.session as any).adminId,
+      'generate_provisional_password',
+      'user',
+      userId,
+      undefined,
+      req
+    );
+
+    res.json(result);
+  } catch (error: any) {
+    console.error('Error generating provisional password:', error);
+    res.status(error.message === 'Usuário não encontrado' ? 404 : 500).json({
+      error: error.message || 'Erro ao gerar nova senha provisória',
+    });
+  }
+});
+
 // Get user details
 router.get('/api/admin/users/:userId', isAdminAuthenticated, async (req, res) => {
   try {

@@ -39,15 +39,15 @@ class EmailNotificationService {
         <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
           <div style="background: ${color}; color: white; padding: 20px; border-radius: 8px 8px 0 0;">
             <h1 style="margin: 0; font-size: 24px;">🚨 ${alert.title}</h1>
-            <p style="margin: 10px 0 0 0; opacity: 0.9;">ValidaFornecedor</p>
+            <p style="margin: 10px 0 0 0; opacity: 0.9;">e-Supplier</p>
           </div>
           <div style="background: #f9fafb; padding: 20px; border-radius: 0 0 8px 8px; border: 1px solid #e5e7eb;">
             <p style="margin: 0 0 15px 0; color: #374151; font-size: 16px;">${alert.description}</p>
             ${alert.supplierName ? `<p style="margin: 0; color: #6b7280;"><strong>Fornecedor:</strong> ${alert.supplierName}</p>` : ''}
             <hr style="margin: 20px 0; border: none; border-top: 1px solid #e5e7eb;">
             <p style="margin: 0; color: #6b7280; font-size: 14px;">
-              Este é um alerta automático do sistema ValidaFornecedor. 
-              <a href="https://validafornecedor.replit.app" style="color: ${color};">Acesse o sistema</a> para mais detalhes.
+              Este é um alerta automático do sistema e-Supplier. 
+              <a href="https://e-supplier.com.br" style="color: ${color};">Acesse o sistema</a> para mais detalhes.
             </p>
           </div>
         </div>
@@ -55,8 +55,8 @@ class EmailNotificationService {
 
       await this.mailService.send({
         to,
-        from: 'noreply@validafornecedor.com',
-        subject: `[ValidaFornecedor] ${alert.title}`,
+        from: 'noreply@e-supplier.com.br',
+        subject: `[e-Supplier] ${alert.title}`,
         html: htmlContent,
         text: `${alert.title}\n\n${alert.description}${alert.supplierName ? `\n\nFornecedor: ${alert.supplierName}` : ''}`
       });
@@ -107,7 +107,7 @@ class WhatsAppNotificationService {
 
       const emoji = severityEmojis[alert.severity as keyof typeof severityEmojis] || '⚠️';
       
-      const message = `${emoji} *${alert.title}*\n\n${alert.description}${alert.supplierName ? `\n\n*Fornecedor:* ${alert.supplierName}` : ''}\n\n_ValidaFornecedor - Sistema de Validação_`;
+      const message = `${emoji} *${alert.title}*\n\n${alert.description}${alert.supplierName ? `\n\n*Fornecedor:* ${alert.supplierName}` : ''}\n\n_e-Supplier - Sistema de Validação_`;
 
       await this.client.messages.create({
         body: message,

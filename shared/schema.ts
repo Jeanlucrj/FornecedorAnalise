@@ -35,7 +35,7 @@ export const users = pgTable("users", {
   plan: varchar("plan").default("free"), // free, professional, enterprise
   planUpdatedAt: timestamp("plan_updated_at"),
   apiUsage: integer("api_usage").default(0),
-  apiLimit: integer("api_limit").default(100),
+  apiLimit: integer("api_limit").default(5),
   // Notification settings
   notificationsEnabled: boolean("notifications_enabled").default(true),
   autoRefreshEnabled: boolean("auto_refresh_enabled").default(false),
@@ -51,6 +51,10 @@ export const users = pgTable("users", {
   city: varchar("city"),
   // Admin and login tracking
   isAdmin: boolean("is_admin").default(false),
+  approvalStatus: varchar("approval_status").default("approved"), // pending, approved, rejected
+  requestedPlan: varchar("requested_plan"),
+  mustChangePassword: boolean("must_change_password").default(false),
+  approvedAt: timestamp("approved_at"),
   lastLoginAt: timestamp("last_login_at"),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),

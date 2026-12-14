@@ -2,9 +2,9 @@ export const PLANS = {
     free: {
         name: "Gratuito",
         price: 0,
-        limit: 10,
+        limit: 5,
         features: [
-            "10 validações/mês",
+            "5 validações/mês",
             "Relatórios básicos",
             "Suporte por email"
         ]
@@ -48,3 +48,8 @@ export const PLANS = {
 };
 
 export type PlanType = keyof typeof PLANS;
+
+export function hasActivePlan(plan?: string | null): boolean {
+    if (!plan) return false;
+    return plan in PLANS || plan === "pro";
+}

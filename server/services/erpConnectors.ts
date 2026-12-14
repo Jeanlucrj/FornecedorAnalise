@@ -151,7 +151,7 @@ function buildSapAribaCigXml(
   <MessageHeader>
     <ID>${escapeXml(validation.id)}</ID>
     <CreationDateTime>${escapeXml(createdIso)}</CreationDateTime>
-    <SenderBusinessSystemID>FORNECEDORFLOW</SenderBusinessSystemID>
+    <SenderBusinessSystemID>ESUPPLIER</SenderBusinessSystemID>
   </MessageHeader>
   <BusinessPartnerSUITEReplicateRequestMessage>
     <BusinessPartner>
@@ -213,7 +213,7 @@ export function mapToSapAribaPayload(
     const statusField = config?.fieldMapping?.status || "FIELD_02";
     const riskLevelField = config?.fieldMapping?.riskLevel || "FIELD_03";
     const summaryField = config?.fieldMapping?.obs || "FIELD_04";
-    const summaryText = `FornecedorFlow Score=${validation.score}/100 Status=${validation.status.toUpperCase()} Decisao=${decision.toUpperCase()} CNPJ=${cnpjDigits}`;
+    const summaryText = `e-Supplier Score=${validation.score}/100 Status=${validation.status.toUpperCase()} Decisao=${decision.toUpperCase()} CNPJ=${cnpjDigits}`;
 
     return {
       realm: config?.realm || "default-realm",
@@ -325,7 +325,7 @@ export function mapToProtheusPayload(
   const obsField = config?.fieldMapping?.obs || "A2_XOBS";
   const shouldBlock = decision === "block" && (config?.autoBlockCritical ?? true);
 
-  const summaryObs = `FornecedorFlow Score=${validation.score}/100 Status=${validation.status.toUpperCase()} Decisao=${decision.toUpperCase()} Validacao=${validation.id}`;
+  const summaryObs = `e-Supplier Score=${validation.score}/100 Status=${validation.status.toUpperCase()} Decisao=${decision.toUpperCase()} Validacao=${validation.id}`;
 
   return {
     A2_CGC: cnpjDigits,
@@ -364,7 +364,7 @@ export function mapToSankhyaPayload(
   const scoreField = config?.fieldMapping?.score || "AD_SCORE_RISCO";
   const statusField = config?.fieldMapping?.status || "AD_STATUS_RISCO";
   const shouldBlock = decision === "block" && (config?.autoBlockCritical ?? true);
-  const obs = `FornecedorFlow | Score: ${validation.score}/100 | Status: ${validation.status.toUpperCase()} | Decisao: ${decision.toUpperCase()} | ID: ${validation.id}`;
+  const obs = `e-Supplier | Score: ${validation.score}/100 | Status: ${validation.status.toUpperCase()} | Decisao: ${decision.toUpperCase()} | ID: ${validation.id}`;
 
   return {
     serviceName: "CRUDServiceProvider.saveRecord",

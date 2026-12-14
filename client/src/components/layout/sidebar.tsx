@@ -40,10 +40,10 @@ export default function Sidebar() {
 
   // Calculate usage percentage
   const usagePercentage = user?.apiLimit
-    ? Math.round(((user.apiUsage ?? 0) / user.apiLimit) * 100)
+    ? Math.min(100, Math.round(((user.apiUsage ?? 0) / user.apiLimit) * 100))
     : 0;
 
-  const remaining = user?.apiLimit ? user.apiLimit - (user.apiUsage ?? 0) : 0;
+  const remaining = user?.apiLimit ? Math.max(0, user.apiLimit - (user.apiUsage ?? 0)) : 0;
 
   return (
     <>
@@ -137,7 +137,7 @@ export default function Sidebar() {
 
               {remaining <= 10 && remaining > 0 && (
                 <p className="text-xs text-warning mt-2 text-center">
-                  Restam apenas {remaining} consultas
+                  {remaining === 1 ? 'Resta apenas 1 consulta' : `Restam apenas ${remaining} consultas`}
                 </p>
               )}
 

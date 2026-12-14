@@ -125,7 +125,7 @@ class PublicApisService {
     const response = await axios.get(url, {
       timeout: 15000,
       headers: {
-        'User-Agent': 'ValidaFornecedor/1.0',
+        'User-Agent': 'e-Supplier/1.0',
         'Accept': 'application/json',
       },
     });
@@ -187,7 +187,7 @@ class PublicApisService {
     const response = await axios.get(url, {
       timeout: 15000,
       headers: {
-        'User-Agent': 'ValidaFornecedor/1.0',
+        'User-Agent': 'e-Supplier/1.0',
         'Accept': 'application/json',
       },
     });
@@ -254,7 +254,7 @@ class PublicApisService {
     const response = await axios.get(url, {
       timeout: 15000,
       headers: {
-        'User-Agent': 'ValidaFornecedor/1.0',
+        'User-Agent': 'e-Supplier/1.0',
         'Accept': 'application/json',
       },
     });
@@ -318,7 +318,7 @@ class PublicApisService {
     const response = await axios.get(url, {
       timeout: 15000,
       headers: {
-        'User-Agent': 'ValidaFornecedor/1.0',
+        'User-Agent': 'e-Supplier/1.0',
         'Accept': 'application/json',
       },
     });

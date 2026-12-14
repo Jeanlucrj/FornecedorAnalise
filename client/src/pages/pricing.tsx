@@ -5,7 +5,7 @@ import { Check, Crown, Zap, Building2, ArrowLeft, Star } from "lucide-react";
 import Navbar from "@/components/layout/navbar";
 import Sidebar from "@/components/layout/sidebar";
 import { useAuth } from "@/hooks/useAuth";
-import { PLANS } from "@shared/plans";
+import { PLANS, hasActivePlan } from "@shared/plans";
 import CheckoutDialog from "@/components/CheckoutDialog";
 import { useState, useEffect } from "react";
 import { useToast } from "@/hooks/use-toast";
@@ -27,7 +27,10 @@ export default function Pricing() {
         }
     }, []);
 
+    const needsPlan = !!user && !hasActivePlan(user.plan);
+
     const isCurrentPlan = (planId: string) => {
+        if (needsPlan) return false;
         if (!user) return planId === 'free';
         if (planId === 'professional') return user.plan === 'pro' || user.plan === 'professional' || user.plan === 'Profissional';
         if (planId === 'basic') return user.plan === 'basic' || user.plan === 'Básico';
@@ -85,8 +88,11 @@ export default function Pricing() {
                 await queryClient.invalidateQueries({ queryKey: ['/api/auth/user'] });
                 toast({
                     title: 'Plano Gratuito ativado',
-                    description: 'Seu plano foi alterado para Gratuito sem cobrança.',
+                    description: 'Seu plano foi ativado com 5 validações/mês.',
                 });
+                if (needsPlan) {
+                    setLocation('/');
+                }
             } catch (error: any) {
                 toast({
                     title: 'Erro ao alterar plano',
@@ -104,18 +110,35 @@ export default function Pricing() {
         <div className="min-h-screen bg-background">
             <Navbar />
             <div className="flex pt-16">
-                <Sidebar />
-                <main className="flex-1 lg:ml-64 transition-all duration-300">
+                {!needsPlan && <Sidebar />}
+                <main className={`flex-1 transition-all duration-300 ${needsPlan ? '' : 'lg:ml-64'}`}>
                     <div className="p-6 max-w-6xl mx-auto">
-                        <div className="flex items-center space-x-4 mb-8">
-                            <Button
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => window.history.back()}
+                        {needsPlan && (
+                            <div
+                                className="mb-6 rounded-xl border border-primary/40 bg-primary/10 px-5 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2"
+                                data-testid="banner-plan-required"
                             >
-                                <ArrowLeft className="h-4 w-4 mr-2" />
-                                Voltar
-                            </Button>
+                                <div>
+                                    <h2 className="text-base font-semibold text-foreground">
+                                        Ative um plano para acessar o e-Supplier
+                                    </h2>
+                                    <p className="text-sm text-muted-foreground">
+                                        Escolha o plano Gratuito (5 validações/mês) ou conclua o pagamento do plano desejado para liberar seu acesso ao sistema.
+                                    </p>
+                                </div>
+                            </div>
+                        )}
+                        <div className="flex items-center space-x-4 mb-8">
+                            {!needsPlan && (
+                                <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={() => window.history.back()}
+                                >
+                                    <ArrowLeft className="h-4 w-4 mr-2" />
+                                    Voltar
+                                </Button>
+                            )}
                             <h1 className="text-3xl font-bold text-foreground">Planos e Assinaturas</h1>
                         </div>
 

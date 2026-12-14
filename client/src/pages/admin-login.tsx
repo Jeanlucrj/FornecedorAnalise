@@ -6,7 +6,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
 import { ThemeToggle } from "@/components/theme-toggle";
-import { Shield, Lock, User } from "lucide-react";
+import { Lock, Shield, User } from "lucide-react";
+import { BrandLogo } from "@/components/ui/brand-logo";
 
 export default function AdminLogin() {
   const [, setLocation] = useLocation();
@@ -61,8 +62,8 @@ export default function AdminLogin() {
       </div>
       <Card className="w-full max-w-md shadow-xl">
         <CardHeader className="space-y-3 text-center">
-          <div className="mx-auto w-16 h-16 bg-primary/10 rounded-full flex items-center justify-center">
-            <Shield className="h-8 w-8 text-primary" />
+          <div className="flex justify-center mb-1">
+            <BrandLogo size="lg" showTagline />
           </div>
           <CardTitle className="text-2xl font-bold">
             Painel de Administração

@@ -17,19 +17,32 @@ function Finding({label, verified, found, receipt, detail}: {
 
 export function FinancialFindings({data}: {data: any}) {
   const state = data?.judicialRecoveryState;
+  const rjDetected = Boolean(data?.judicialRecovery || state === "confirmed" || state === "indication");
   const note = state === "conflicting" ? "Informações divergentes. Confira a decisão mais recente."
     : state === "closure_indicated" ? "Há indicação de encerramento. Confirme a situação processual."
     : state === "indication" ? "Há referência à recuperação judicial. Vigência não confirmada." : "";
+  const checkedText = data?.checkedSources?.length ? `Verificado em: ${data.checkedSources.join(", ")}` : undefined;
+  const rjDetail = (rjDetected || note)
+    ? [note, data?.judicialRecoveryDetails].filter(Boolean).join(" ")
+    : (data?.judicialRecoveryVerified ? checkedText : undefined);
+
   return <div className="space-y-2">
-    <Finding label="Protestos" found={data?.protests?.length > 0} verified={data?.protestsVerified}
-      receipt={data?.protestsReceiptUrl} />
-    <Finding label="Falência" verified={data?.bankruptciesVerified}
+    {(data?.protestsVerified || data?.protests?.length > 0) && (
+      <Finding label="Protestos" found={data?.protests?.length > 0} verified={data?.protestsVerified}
+        receipt={data?.protestsReceiptUrl} />
+    )}
+    <Finding label="Falência" verified={Boolean(data?.bankruptciesVerified)}
       found={!!data?.isBankrupt || data?.bankruptcies?.length > 0}
-      receipt={data?.bankruptcies?.[0]?.receiptUrl} detail={data?.bankruptcies?.[0]?.description} />
-    <Finding label="Recuperação judicial" verified={data?.judicialRecoveryVerified}
-      found={data?.judicialRecovery} receipt={data?.judicialRecoveryReceiptUrl}
-      detail={[note, (note || data?.judicialRecovery) && data?.judicialRecoveryDetails].filter(Boolean).join(" ")} />
-    <p className="text-xs text-muted-foreground">A consulta de insolvência não abrange todos os processos judiciais.</p>
+      receipt={data?.bankruptcies?.[0]?.receiptUrl}
+      detail={data?.bankruptcies?.[0]?.description || (!data?.isBankrupt && data?.bankruptciesVerified ? checkedText : undefined)} />
+    <Finding label="Recuperação judicial" verified={Boolean(data?.judicialRecoveryVerified || rjDetected)}
+      found={rjDetected} receipt={data?.judicialRecoveryReceiptUrl}
+      detail={rjDetail} />
+    <p className="text-xs text-muted-foreground">
+      {data?.unavailableSources?.length > 0
+        ? `Indisponível no momento: ${data.unavailableSources.join(", ")}. A consulta de insolvência não abrange todos os processos judiciais.`
+        : "A consulta de insolvência não abrange todos os processos judiciais."}
+    </p>
   </div>;
 }
 

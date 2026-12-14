@@ -5,7 +5,8 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, CardFooter } from '@/components/ui/card';
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { AlertCircle, Shield, Loader2 } from 'lucide-react';
+import { AlertCircle, Loader2 } from 'lucide-react';
+import { BrandLogo } from '@/components/ui/brand-logo';
 import { useToast } from '@/hooks/use-toast';
 import { useQueryClient } from '@tanstack/react-query';
 
@@ -59,9 +60,7 @@ export default function LoginPage() {
             <Card className="w-full max-w-md border-border shadow-lg">
                 <CardHeader className="text-center">
                     <div className="flex justify-center mb-4">
-                        <div className="w-12 h-12 bg-primary rounded-xl flex items-center justify-center">
-                            <Shield className="h-7 w-7 text-primary-foreground" />
-                        </div>
+                        <BrandLogo size="lg" showTagline />
                     </div>
                     <CardTitle className="text-2xl font-bold">Entrar no Sistema</CardTitle>
                     <CardDescription>

@@ -22,6 +22,9 @@ export interface JudicialRecoveryData {
   bankruptcies: BankruptcyRecord[];
   courtDatabaseVerified: boolean;
   cvmVerified: boolean;
+  rfVerified: boolean;
+  checkedSources?: string[];
+  unavailableSources?: string[];
   source: string;
   details?: string;
   detectedBy: string[];
@@ -96,6 +99,9 @@ class JudicialRecoveryService {
         bankruptcies: [],
         courtDatabaseVerified: false,
         cvmVerified: false,
+        rfVerified: false,
+        checkedSources: [],
+        unavailableSources: [],
         source: 'invalid-cnpj',
         details: 'CNPJ inválido para verificação',
         detectedBy: [],
@@ -144,8 +150,10 @@ class JudicialRecoveryService {
       this.checkTSTBankruptcyDatabase(cleanCnpj),
     ]);
 
+    let rfVerified = false;
     if (rfRes.status === 'fulfilled') {
       const rf = rfRes.value;
+      rfVerified = Boolean(rf.verified);
       if (rf.isInRecovery) {
         isInRecovery = true;
       }
@@ -209,11 +217,37 @@ class JudicialRecoveryService {
 
     const closed = detailParts.some(text => /encerramento (?:da |de )?recupera|recupera.{0,35}encerrad/i.test(text));
     const uniqueSources = Array.from(new Set(detectionSources));
+    const checkedSources: string[] = [];
+    if (rfVerified) checkedSources.push('Receita Federal');
+    if (cvmVerified) checkedSources.push('CVM Dados Abertos');
+    if (courtDatabaseVerified) checkedSources.push('TST Banco de Falências');
+
+    const unavailableSources: string[] = [];
+    if (isInfosimplesFeatureEnabled('INFOSIMPLES_ENABLE_BANKRUPTCY') && !courtDatabaseVerified) {
+      unavailableSources.push('TST Banco de Falências (indisponível no momento)');
+    }
+
+    const hasAnyOfficialSource = rfVerified || cvmVerified || courtDatabaseVerified;
+    const recoveryState = closed
+      ? (isInRecovery ? 'conflicting' : 'closure_indicated')
+      : isInRecovery
+        ? 'confirmed'
+        : hasAnyOfficialSource
+          ? 'no_record'
+          : 'unknown';
+
+    const cleanSummary =
+      checkedSources.length > 0
+        ? unavailableSources.length > 0
+          ? `Sem registro em ${checkedSources.join(', ')} (${unavailableSources.join('; ')})`
+          : `Sem registro em ${checkedSources.join(', ')}`
+        : 'Nenhuma indicação de falência ou recuperação judicial nas fontes consultadas';
+
     const combinedDetails =
       detailParts.filter(Boolean).join(' | ') ||
       (isBankrupt || isInRecovery
         ? 'Ocorrência de falência ou recuperação judicial identificada'
-        : 'Nenhuma indicação de falência ou recuperação judicial nas fontes consultadas');
+        : cleanSummary);
 
     console.log(
       `✅ Bankruptcy/Recovery result [${cleanCnpj}]: RJ=${isInRecovery ? 'SIM' : 'NÃO'}, Falência=${isBankrupt ? 'SIM' : 'NÃO'}, CVM=${cvmVerified}, TST=${courtDatabaseVerified}`
@@ -226,11 +260,13 @@ class JudicialRecoveryService {
       isInRecovery: isInRecovery && !closed,
       isBankrupt,
       bankruptcies,
-      recoveryState: closed ? (isInRecovery ? 'conflicting' : 'closure_indicated')
-        : isInRecovery ? 'indication' : courtDatabaseVerified ? 'no_record' : 'unknown',
+      recoveryState,
       courtDatabaseVerified,
       cvmVerified,
-      source: primarySource || (cvmVerified || courtDatabaseVerified ? 'multi-source-check' : 'public-apis'),
+      rfVerified,
+      checkedSources,
+      unavailableSources,
+      source: primarySource || (cvmVerified || courtDatabaseVerified || rfVerified ? 'multi-source-check' : 'public-apis'),
       details: combinedDetails,
       detectedBy: uniqueSources,
       receiptUrl,
@@ -238,12 +274,14 @@ class JudicialRecoveryService {
   }
 
   private async checkReceitaFederalAndMatriz(cleanCnpj: string): Promise<{
+    verified: boolean;
     isInRecovery: boolean;
     isBankrupt: boolean;
     bankruptcies: BankruptcyRecord[];
     sources: string[];
     details: string;
   }> {
+    let verified = false;
     let isInRecovery = false;
     let isBankrupt = false;
     const bankruptcies: BankruptcyRecord[] = [];
@@ -278,12 +316,14 @@ class JudicialRecoveryService {
 
     try {
       const publicData = await publicApisService.getCnpjData(cleanCnpj);
+      if (publicData) verified = true;
       classifyPublic(publicData, '');
 
       if (!isInRecovery && !isBankrupt) {
         const matrizCnpj = buildMatrizCnpj(cleanCnpj);
         if (matrizCnpj) {
           const matrizData = await publicApisService.getCnpjData(matrizCnpj);
+          if (matrizData) verified = true;
           classifyPublic(matrizData, ` (Matriz ${matrizCnpj})`);
         }
       }
@@ -292,6 +332,7 @@ class JudicialRecoveryService {
     }
 
     return {
+      verified,
       isInRecovery,
       isBankrupt,
       bankruptcies,
@@ -315,7 +356,7 @@ class JudicialRecoveryService {
         const timer = setTimeout(() => controller.abort(), 12000);
         const response = await fetch(CVM_CAD_URL, {
           signal: controller.signal,
-          headers: { 'User-Agent': 'ValidaFornecedor/1.0' },
+          headers: { 'User-Agent': 'e-Supplier/1.0' },
         });
         clearTimeout(timer);
 

@@ -1163,7 +1163,7 @@ Authorization: Bearer ff_live_SUA_CHAVE`}
 
           {createdWebhookSecret ? (
             <div className="space-y-3">
-              <Label>Signing Secret (guarde para validar X-FornecedorFlow-Signature)</Label>
+              <Label>Signing Secret (guarde para validar X-ESupplier-Signature)</Label>
               <div className="p-3 bg-muted rounded-md flex items-center justify-between gap-2">
                 <code className="text-xs break-all">{createdWebhookSecret}</code>
                 <Button
@@ -1206,7 +1206,7 @@ Authorization: Bearer ff_live_SUA_CHAVE`}
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="standard">Padrão FornecedorFlow (JSON Canônico)</SelectItem>
+                    <SelectItem value="standard">Padrão e-Supplier (JSON Canônico)</SelectItem>
                     <SelectItem value="sap_ariba">SAP Ariba (Supplier Risk / SLP)</SelectItem>
                     <SelectItem value="totvs_protheus">TOTVS Protheus (SA2)</SelectItem>
                     <SelectItem value="sankhya">Sankhya (CRUDServiceProvider)</SelectItem>

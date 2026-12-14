@@ -9,8 +9,9 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger
 } from "@/components/ui/dropdown-menu";
-import { Bell, Menu, Shield, ChevronDown, User, Settings, LogOut } from "lucide-react";
+import { Bell, Menu, ChevronDown, User, Settings, LogOut } from "lucide-react";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { BrandLogo } from "@/components/ui/brand-logo";
 
 interface NavbarProps {
   onMenuToggle?: () => void;
@@ -63,14 +64,7 @@ export default function Navbar({ onMenuToggle }: NavbarProps) {
             <Menu className="h-5 w-5" />
           </Button>
 
-          <div className="flex items-center space-x-2">
-            <div className="w-8 h-8 bg-primary rounded-lg flex items-center justify-center">
-              <Shield className="w-5 h-5 text-primary-foreground" />
-            </div>
-            <span className="text-xl font-bold text-foreground hidden sm:block">
-              ValidaFornecedor
-            </span>
-          </div>
+          <BrandLogo size="md" hideTextOnMobile />
         </div>
 
         {/* User Menu */}

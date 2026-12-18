@@ -91,6 +91,11 @@ router.post('/api/admin/login', async (req, res) => {
     (req.session as any).adminId = admin.id;
     (req.session as any).adminUsername = admin.username;
 
+    // Confirm the session is persisted before returning success.
+    await new Promise<void>((resolve, reject) => {
+      req.session.save(err => err ? reject(err) : resolve());
+    });
+
     // Log activity
     await logAdminActivity(admin.id, 'admin_login', 'admin', admin.id, null, req);
 
@@ -101,7 +106,10 @@ router.post('/api/admin/login', async (req, res) => {
     });
   } catch (error: any) {
     console.error('Admin login error:', error);
-    res.status(500).json({ error: 'Erro ao fazer login' });
+    if (error.code === '53300' || error.cause?.code === '53300') {
+      return res.status(503).json({ error: 'Banco ocupado. Aguarde alguns segundos e tente novamente.' });
+    }
+    res.status(500).json({ error: 'Não foi possível iniciar a sessão. Tente novamente em instantes.' });
   }
 });
 

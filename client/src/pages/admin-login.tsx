@@ -31,8 +31,8 @@ export default function AdminLogin() {
       });
 
       if (!response.ok) {
-        const error = await response.json();
-        throw new Error(error.error || "Erro ao fazer login");
+        const error = await response.json().catch(() => ({}));
+        throw new Error(error.error || "Serviço indisponível. Tente novamente em instantes.");
       }
 
       const data = await response.json();
@@ -46,7 +46,7 @@ export default function AdminLogin() {
       setLocation("/admin/dashboard");
     } catch (error: any) {
       toast({
-        title: "Erro ao fazer login",
+        title: "Não foi possível entrar",
         description: error.message,
         variant: "destructive",
       });

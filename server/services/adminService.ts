@@ -233,6 +233,10 @@ export class AdminService {
       throw new Error('Usuário não encontrado');
     }
 
+    if (existing.approvalStatus !== "approved") {
+      throw new Error("Aprove o cadastro antes de gerar uma nova senha.");
+    }
+
     const provisionalPassword = generateProvisionalPassword();
     const hashedPassword = await hashPassword(provisionalPassword);
 
@@ -240,7 +244,6 @@ export class AdminService {
       .update(users)
       .set({
         password: hashedPassword,
-        approvalStatus: 'approved',
         mustChangePassword: true,
         approvedAt: existing.approvedAt || new Date(),
         updatedAt: new Date(),

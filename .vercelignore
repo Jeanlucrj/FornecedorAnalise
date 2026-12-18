@@ -9,6 +9,11 @@ yarn-error.log
 .env.*.local
 
 # Development files
+Microsoft/
+sites-experimental/
+user_list.json
+*.txt
+debug_result.json
 .DS_Store
 *.log
 *.swp

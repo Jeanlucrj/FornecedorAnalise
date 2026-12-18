@@ -192,15 +192,21 @@ export default function AdminDashboard() {
     enabled: isAuthenticated === true,
   });
 
+  const [offset, setOffset] = useState(0);
+  const pageSize = 50;
   // Fetch users
   const { data: usersData, isLoading: loadingUsers, error: usersError } = useQuery<{ users: User[]; total: number }>({
-    queryKey: ["/api/admin/users"],
+    queryKey: ["/api/admin/users", { offset, limit: pageSize }],
+    staleTime: 0,
+    refetchOnWindowFocus: true,
     enabled: isAuthenticated === true,
   });
 
   // Fetch pending approval queue
   const { data: pendingData, isLoading: loadingPending, error: pendingError } = useQuery<{ users: User[]; total: number }>({
     queryKey: ["/api/admin/users/pending"],
+    staleTime: 0,
+    refetchOnWindowFocus: true,
     enabled: isAuthenticated === true,
   });
 
@@ -300,9 +306,13 @@ export default function AdminDashboard() {
     },
   });
 
-  const copyToClipboard = (text: string, field: "password" | "message") => {
-    if (typeof navigator !== "undefined" && navigator.clipboard) {
-      navigator.clipboard.writeText(text).catch(() => {});
+  const copyToClipboard = async (text: string, field: "password" | "message") => {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      setCopiedField(null);
+      toast({ variant: "destructive", title: "Não foi possível copiar", description: "Selecione a senha e copie manualmente." });
+      return;
     }
     setCopiedField(field);
     setTimeout(() => setCopiedField(null), 2000);
@@ -456,8 +466,8 @@ export default function AdminDashboard() {
         </div>
 
         {/* Detailed Tabs */}
-        <Tabs defaultValue="pending" className="space-y-6">
-          <TabsList className="grid w-full grid-cols-5">
+        <Tabs defaultValue="users" className="space-y-6">
+          <TabsList className="flex h-auto w-full flex-wrap justify-start">
             <TabsTrigger value="pending" className="gap-2" data-testid="tab-admin-pending">
               <span>Fila de Aprovação</span>
               {(pendingData?.total ?? 0) > 0 && (
@@ -601,7 +611,7 @@ export default function AdminDashboard() {
               <CardHeader>
                 <CardTitle>Usuários da Plataforma</CardTitle>
                 <CardDescription>
-                  Lista completa de usuários cadastrados
+                  Gere uma senha provisória e copie a senha ou a mensagem para enviar por WhatsApp ou e-mail. O sistema não envia mensagens automaticamente.
                 </CardDescription>
               </CardHeader>
               <CardContent>
@@ -670,8 +680,10 @@ export default function AdminDashboard() {
                                 <Button
                                   size="sm"
                                   variant="outline"
-                                  onClick={() => resetPasswordMutation.mutate(user.id)}
-                                  disabled={resetPasswordMutation.isPending}
+                                  onClick={() => {
+                                    if (window.confirm("Substituir a senha atual de " + user.email + " por uma senha provisória?")) resetPasswordMutation.mutate(user.id);
+                                  }}
+                                  disabled={resetPasswordMutation.isPending || user.approvalStatus !== "approved"}
                                 >
                                   <KeyRound className="h-4 w-4 mr-1.5" />
                                   Nova Senha Provisória
@@ -688,6 +700,13 @@ export default function AdminDashboard() {
                         </div>
                       )}
                     </div>
+                    {usersData && usersData.total > pageSize && (
+                      <div className="flex items-center justify-center gap-3">
+                        <Button variant="outline" disabled={!offset} onClick={() => setOffset(Math.max(0, offset - pageSize))}>Anterior</Button>
+                        <span>{offset + 1}–{offset + usersData.users.length} de {usersData.total}</span>
+                        <Button variant="outline" disabled={offset + pageSize >= usersData.total} onClick={() => setOffset(offset + pageSize)}>Próxima</Button>
+                      </div>
+                    )}
                     <div className="text-sm font-semibold text-slate-500 text-center border-t pt-4">
                       Total de usuários registrados: {usersData?.total ?? 0}
                     </div>
@@ -875,7 +894,7 @@ export default function AdminDashboard() {
             const loginUrl =
               typeof window !== "undefined" ? `${window.location.origin}/login` : "/login";
             const readyMessage =
-              `Olá ${provisionalModal.user.firstName || ""}, seu acesso ao e-Supplier foi aprovado!\n\n` +
+              `Olá ${provisionalModal.user.firstName || ""}, segue sua senha provisória de acesso ao e-Supplier.\n\n` +
               `Link de acesso: ${loginUrl}\n` +
               `E-mail: ${provisionalModal.user.email}\n` +
               `Senha provisória: ${provisionalModal.provisionalPassword}\n\n` +

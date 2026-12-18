@@ -11,40 +11,22 @@ app.use(express.urlencoded({ extended: false }));
 app.use((req: Request, res: Response, next: NextFunction) => {
   const start = Date.now();
   const path = req.path;
-  let capturedJsonResponse: Record<string, any> | undefined = undefined;
-
-  const originalResJson = res.json;
-  res.json = function (bodyJson: any, ...args: any[]) {
-    capturedJsonResponse = bodyJson;
-    return (originalResJson as any).apply(res, [bodyJson, ...args]);
-  };
-
   res.on("finish", () => {
-    const duration = Date.now() - start;
     if (path.startsWith("/api")) {
-      let logLine = `${req.method} ${path} ${res.statusCode} in ${duration}ms`;
-      if (capturedJsonResponse) {
-        logLine += ` :: ${JSON.stringify(capturedJsonResponse)}`;
-      }
-
-      if (logLine.length > 80) {
-        logLine = logLine.slice(0, 79) + "…";
-      }
-
-      console.log(logLine);
+      console.log(req.method, path, res.statusCode, Date.now() - start, "ms");
     }
   });
-
   next();
 });
 
 // Register API routes
-let routesRegistered = false;
+let setupPromise: Promise<unknown> | undefined;
 async function setupRoutes() {
-  if (!routesRegistered) {
-    await registerRoutes(app);
-    routesRegistered = true;
-  }
+  setupPromise ??= registerRoutes(app).catch(error => {
+    setupPromise = undefined;
+    throw error;
+  });
+  await setupPromise;
 }
 
 // Simple diagnostic endpoint that doesn't require any dependencies
@@ -69,7 +51,7 @@ app.get("/api/health", async (_req, res) => {
 
   try {
     const { pool: dbPool } = await import("../server/db.js");
-    await dbPool`SELECT 1 as connected`;
+    await dbPool!.query("SELECT 1 as connected");
     return res.json({
       status: "ok",
       database: "connected",

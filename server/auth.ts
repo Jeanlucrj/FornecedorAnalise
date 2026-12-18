@@ -1,12 +1,11 @@
 import type { Express, RequestHandler } from "express";
 import session from "express-session";
 import connectPg from "connect-pg-simple";
-import MemoryStore from "memorystore";
 import { storage } from "./storage.js";
 import { PLANS } from "../shared/plans.js";
 import { scrypt, randomBytes, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
-import pg from "pg";
+import { pool } from "./db.js";
 
 const scryptAsync = promisify(scrypt);
 
@@ -41,28 +40,6 @@ async function comparePasswords(supplied: string, stored: string) {
     return timingSafeEqual(hashedBuf, suppliedBuf);
 }
 
-// Singleton pool instance to reuse across serverless invocations
-let pgPoolInstance: pg.Pool | null = null;
-
-function getPgPool() {
-    if (!pgPoolInstance) {
-        console.log('🔌 Creating new PostgreSQL pool for sessions...');
-        pgPoolInstance = new pg.Pool({
-            connectionString: process.env.DATABASE_URL,
-            ssl: process.env.NODE_ENV === 'production' ? { rejectUnauthorized: false } : undefined,
-            max: 1, // Minimize connections in serverless
-            idleTimeoutMillis: 10000,
-            connectionTimeoutMillis: 10000,
-        });
-
-        // Handle pool errors
-        pgPoolInstance.on('error', (err) => {
-            console.error('❌ PostgreSQL pool error:', err);
-        });
-    }
-    return pgPoolInstance;
-}
-
 export function getSession() {
     const sessionTtl = 7 * 24 * 60 * 60 * 1000; // 1 week
     const isProduction = process.env.NODE_ENV === 'production';
@@ -70,8 +47,8 @@ export function getSession() {
     console.log(`🔌 Using PostgreSQL for sessions (${isProduction ? 'production' : 'development'})`);
     const pgStore = connectPg(session);
     const sessionStore = new pgStore({
-        pool: getPgPool(),
-        createTableIfMissing: true,
+        pool: pool!,
+        createTableIfMissing: !process.env.VERCEL,
         ttl: sessionTtl / 1000, // connect-pg-simple expects seconds
         tableName: "sessions",
         errorLog: (err) => {

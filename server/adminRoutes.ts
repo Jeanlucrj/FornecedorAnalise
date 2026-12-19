@@ -150,6 +150,30 @@ router.post('/api/admin/users/:userId/reset-password', isAdminAuthenticated, asy
   }
 });
 
+// Delete user account permanently
+router.delete('/api/admin/users/:userId', isAdminAuthenticated, async (req, res) => {
+  try {
+    const { userId } = req.params;
+    const deletedUser = await adminService.deleteUser(userId);
+
+    await logAdminActivity(
+      (req.session as any).adminId,
+      'delete_user',
+      'user',
+      userId,
+      { email: deletedUser.email, plan: deletedUser.plan },
+      req
+    );
+
+    res.json({ message: 'Conta do usuário excluída com sucesso', user: deletedUser });
+  } catch (error: any) {
+    console.error('Error deleting user:', error);
+    res.status(error.message === 'Usuário não encontrado' ? 404 : 500).json({
+      error: error.message || 'Erro ao excluir conta do usuário',
+    });
+  }
+});
+
 // Get user details
 router.get('/api/admin/users/:userId', isAdminAuthenticated, async (req, res) => {
   try {

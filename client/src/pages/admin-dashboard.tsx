@@ -29,6 +29,7 @@ import {
   XCircle,
   UserCheck,
   Phone,
+  Trash2,
 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -59,6 +60,7 @@ const ACTION_LABELS: Record<string, string> = {
   approve_user: "Usuário aprovado (senha provisória)",
   reject_user: "Cadastro rejeitado",
   generate_provisional_password: "Nova senha provisória gerada",
+  delete_user: "Conta de usuário excluída",
   update_user_plan: "Plano alterado pelo ADM",
   reset_user_api_usage: "Reset de consultas do usuário",
   plan_upgrade_pix: "Upgrade de plano (PIX)",
@@ -160,6 +162,7 @@ export default function AdminDashboard() {
   const queryClient = useQueryClient();
   const [selectedPlanByUser, setSelectedPlanByUser] = useState<Record<string, string>>({});
   const [provisionalModal, setProvisionalModal] = useState<ProvisionalModalData | null>(null);
+  const [deleteTargetUser, setDeleteTargetUser] = useState<User | null>(null);
   const [copiedField, setCopiedField] = useState<"password" | "message" | null>(null);
 
   // Check admin authentication
@@ -300,6 +303,38 @@ export default function AdminDashboard() {
     onError: (err: any) => {
       toast({
         title: "Erro ao gerar senha provisória",
+        description: err.message,
+        variant: "destructive",
+      });
+    },
+  });
+
+  const deleteUserMutation = useMutation({
+    mutationFn: async (userId: string) => {
+      const response = await fetch(`/api/admin/users/${userId}`, {
+        method: "DELETE",
+        credentials: "include",
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || "Erro ao excluir conta do usuário");
+      return data as { message: string; user: User };
+    },
+    onSuccess: (data) => {
+      setDeleteTargetUser(null);
+      if (offset > 0 && (usersData?.users.length ?? 0) <= 1) {
+        setOffset(Math.max(0, offset - pageSize));
+      }
+      invalidateAdminUsers();
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/logs"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/analytics/revenue"] });
+      toast({
+        title: "Conta excluída",
+        description: `A conta de ${data.user.email} foi excluída permanentemente.`,
+      });
+    },
+    onError: (err: any) => {
+      toast({
+        title: "Erro ao excluir conta",
         description: err.message,
         variant: "destructive",
       });
@@ -611,7 +646,7 @@ export default function AdminDashboard() {
               <CardHeader>
                 <CardTitle>Usuários da Plataforma</CardTitle>
                 <CardDescription>
-                  Gere uma senha provisória e copie a senha ou a mensagem para enviar por WhatsApp ou e-mail. O sistema não envia mensagens automaticamente.
+                  Gere uma senha provisória para enviar por WhatsApp ou e-mail, ou exclua contas permanentemente. O sistema não envia mensagens automaticamente.
                 </CardDescription>
               </CardHeader>
               <CardContent>
@@ -676,7 +711,7 @@ export default function AdminDashboard() {
                                 </div>
                               </div>
 
-                              <div className="flex items-center gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
                                 <Button
                                   size="sm"
                                   variant="outline"
@@ -687,6 +722,16 @@ export default function AdminDashboard() {
                                 >
                                   <KeyRound className="h-4 w-4 mr-1.5" />
                                   Nova Senha Provisória
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="destructive"
+                                  onClick={() => setDeleteTargetUser(user)}
+                                  disabled={deleteUserMutation.isPending}
+                                  data-testid={`button-delete-user-${user.id}`}
+                                >
+                                  <Trash2 className="h-4 w-4 mr-1.5" />
+                                  Excluir Conta
                                 </Button>
                               </div>
                             </div>
@@ -964,6 +1009,63 @@ export default function AdminDashboard() {
               </div>
             );
           })()}
+        </DialogContent>
+      </Dialog>
+
+      {/* Delete User Confirmation Modal */}
+      <Dialog
+        open={!!deleteTargetUser}
+        onOpenChange={(open) => {
+          if (!open && !deleteUserMutation.isPending) {
+            setDeleteTargetUser(null);
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="text-red-600 dark:text-red-400">
+              Excluir Conta do Usuário
+            </DialogTitle>
+            <DialogDescription>
+              Esta ação é permanente e não pode ser desfeita.
+            </DialogDescription>
+          </DialogHeader>
+          {deleteTargetUser && (
+            <div className="space-y-4">
+              <div className="rounded-lg border p-3 text-sm space-y-1 bg-muted/40">
+                <p>
+                  <strong>Nome:</strong> {deleteTargetUser.firstName || "Sem Nome"} {deleteTargetUser.lastName || ""}
+                </p>
+                <p>
+                  <strong>E-mail:</strong> {deleteTargetUser.email}
+                </p>
+                <p>
+                  <strong>Plano:</strong> {formatPlanLabel(deleteTargetUser.plan)}
+                </p>
+              </div>
+              <p className="text-sm text-amber-600 dark:text-amber-400">
+                Todas as validações, alertas, chaves de API, webhooks, integrações e sessões ativas deste usuário serão excluídos permanentemente.
+              </p>
+              <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2">
+                <Button
+                  variant="outline"
+                  onClick={() => setDeleteTargetUser(null)}
+                  disabled={deleteUserMutation.isPending}
+                >
+                  Cancelar
+                </Button>
+                <Button
+                  variant="destructive"
+                  onClick={() => deleteUserMutation.mutate(deleteTargetUser.id)}
+                  disabled={deleteUserMutation.isPending}
+                  data-testid="button-confirm-delete-user"
+                >
+                  <Trash2 className="h-4 w-4 mr-1.5" />
+                  {deleteUserMutation.isPending ? "Excluindo..." : "Excluir Permanentemente"}
+                </Button>
+              </div>
+            </div>
+          )}
         </DialogContent>
       </Dialog>
     </div>

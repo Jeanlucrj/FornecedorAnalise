@@ -1,5 +1,17 @@
 import { db } from '../db.js';
-import { users, validations, suppliers, activityLogs, alerts, type User } from '../../shared/schema.js';
+import {
+  users,
+  validations,
+  suppliers,
+  activityLogs,
+  alerts,
+  apiKeys,
+  webhookEndpoints,
+  webhookDeliveries,
+  erpIntegrations,
+  erpSyncLogs,
+  type User,
+} from '../../shared/schema.js';
 import { eq, desc, sql, and, gte, lte, count } from 'drizzle-orm';
 import { hashPassword, generateProvisionalPassword, sanitizeUser } from '../auth.js';
 import { PLANS, type PlanType } from '../../shared/plans.js';
@@ -255,6 +267,32 @@ export class AdminService {
       user: sanitizeUser(updatedUser),
       provisionalPassword,
     };
+  }
+
+  // Permanently delete user account and dependent data in a single transaction
+  async deleteUser(userId: string) {
+    return await db.transaction(async (tx: any) => {
+      const existing = await tx.query.users.findFirst({
+        where: eq(users.id, userId),
+      });
+
+      if (!existing) {
+        throw new Error('Usuário não encontrado');
+      }
+
+      await tx.delete(erpSyncLogs).where(eq(erpSyncLogs.userId, userId));
+      await tx.delete(erpIntegrations).where(eq(erpIntegrations.userId, userId));
+      await tx.delete(webhookDeliveries).where(eq(webhookDeliveries.userId, userId));
+      await tx.delete(webhookEndpoints).where(eq(webhookEndpoints.userId, userId));
+      await tx.delete(apiKeys).where(eq(apiKeys.userId, userId));
+      await tx.delete(alerts).where(eq(alerts.userId, userId));
+      await tx.delete(validations).where(eq(validations.userId, userId));
+      await tx.update(activityLogs).set({ userId: null }).where(eq(activityLogs.userId, userId));
+      await tx.execute(sql`DELETE FROM sessions WHERE sess::jsonb ->> 'userId' = ${userId}`);
+
+      const [deleted] = await tx.delete(users).where(eq(users.id, userId)).returning();
+      return sanitizeUser(deleted);
+    });
   }
 
   // Get user details with activity

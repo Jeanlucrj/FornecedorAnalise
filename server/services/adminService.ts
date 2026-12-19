@@ -118,27 +118,52 @@ export class AdminService {
     }
   }
 
+  private async getIpUsageCounts(): Promise<Map<string, number>> {
+    const rows = await db
+      .select({
+        ip: users.registrationIp,
+        cnt: count(),
+      })
+      .from(users)
+      .where(sql`${users.registrationIp} IS NOT NULL`)
+      .groupBy(users.registrationIp);
+
+    const map = new Map<string, number>();
+    for (const row of rows) {
+      if (row.ip) {
+        map.set(row.ip, Number(row.cnt || 0));
+      }
+    }
+    return map;
+  }
+
   // Get all users with details
   async getAllUsers(limit = 100, offset = 0) {
     try {
       console.log(`🔍 [AdminService] Fetching users (limit: ${limit}, offset: ${offset})...`);
 
-      const allUsers = await db
-        .select()
-        .from(users)
-        .orderBy(desc(users.createdAt))
-        .limit(limit)
-        .offset(offset);
+      const [allUsers, totalResult, ipCounts] = await Promise.all([
+        db
+          .select()
+          .from(users)
+          .orderBy(desc(users.createdAt))
+          .limit(limit)
+          .offset(offset),
+        db.select({ count: count() }).from(users),
+        this.getIpUsageCounts(),
+      ]);
 
       console.log(`✅ [AdminService] Found ${allUsers.length} users in this batch.`);
 
-      const totalResult = await db.select({ count: count() }).from(users);
       const total = Number(totalResult[0]?.count || 0);
 
       console.log(`📊 [AdminService] Total users in DB: ${total}`);
 
       return {
-        users: allUsers.map((u: User) => sanitizeUser(u)),
+        users: allUsers.map((u: User) => ({
+          ...sanitizeUser(u),
+          sameIpCount: u.registrationIp ? (ipCounts.get(u.registrationIp) ?? 1) : 0,
+        })),
         total,
         limit,
         offset,
@@ -152,14 +177,20 @@ export class AdminService {
   // Get pending approval users queue
   async getPendingUsers() {
     try {
-      const pendingUsers = await db
-        .select()
-        .from(users)
-        .where(eq(users.approvalStatus, 'pending'))
-        .orderBy(desc(users.createdAt));
+      const [pendingUsers, ipCounts] = await Promise.all([
+        db
+          .select()
+          .from(users)
+          .where(eq(users.approvalStatus, 'pending'))
+          .orderBy(desc(users.createdAt)),
+        this.getIpUsageCounts(),
+      ]);
 
       return {
-        users: pendingUsers.map((u: User) => sanitizeUser(u)),
+        users: pendingUsers.map((u: User) => ({
+          ...sanitizeUser(u),
+          sameIpCount: u.registrationIp ? (ipCounts.get(u.registrationIp) ?? 1) : 0,
+        })),
         total: pendingUsers.length,
       };
     } catch (error) {

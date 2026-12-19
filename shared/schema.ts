@@ -55,10 +55,13 @@ export const users = pgTable("users", {
   requestedPlan: varchar("requested_plan"),
   mustChangePassword: boolean("must_change_password").default(false),
   approvedAt: timestamp("approved_at"),
+  registrationIp: varchar("registration_ip", { length: 64 }),
   lastLoginAt: timestamp("last_login_at"),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
-});
+}, (table) => [
+  index("IDX_users_registration_ip").on(table.registrationIp),
+]);
 
 // Admins table
 export const admins = pgTable("admins", {

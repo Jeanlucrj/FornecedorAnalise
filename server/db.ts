@@ -41,7 +41,8 @@ export function ensureSchemaColumns(): Promise<void> {
             ADD COLUMN IF NOT EXISTS approval_status VARCHAR DEFAULT 'approved',
             ADD COLUMN IF NOT EXISTS requested_plan VARCHAR,
             ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN DEFAULT false,
-            ADD COLUMN IF NOT EXISTS approved_at TIMESTAMP
+            ADD COLUMN IF NOT EXISTS approved_at TIMESTAMP,
+            ADD COLUMN IF NOT EXISTS registration_ip VARCHAR(64)
         `);
         await pool.query(`ALTER TABLE users ALTER COLUMN api_limit SET DEFAULT 5`);
       } catch (error) {

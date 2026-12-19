@@ -30,6 +30,7 @@ import {
   UserCheck,
   Phone,
   Trash2,
+  Globe,
 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -61,6 +62,9 @@ const ACTION_LABELS: Record<string, string> = {
   reject_user: "Cadastro rejeitado",
   generate_provisional_password: "Nova senha provisória gerada",
   delete_user: "Conta de usuário excluída",
+  register_user: "Solicitação de cadastro",
+  register_blocked_ip: "Cadastro gratuito bloqueado (IP duplicado)",
+  register_blocked_alias: "Cadastro bloqueado (alias de e-mail duplicado)",
   update_user_plan: "Plano alterado pelo ADM",
   reset_user_api_usage: "Reset de consultas do usuário",
   plan_upgrade_pix: "Upgrade de plano (PIX)",
@@ -125,6 +129,8 @@ interface User {
   requestedPlan?: string | null;
   approvalStatus?: string | null;
   mustChangePassword?: boolean | null;
+  registrationIp?: string | null;
+  sameIpCount?: number;
   apiUsage: number;
   apiLimit: number;
   createdAt: string;
@@ -566,6 +572,11 @@ export default function AdminDashboard() {
                               <Badge variant="secondary">
                                 Solicitado: {PLANS[defaultPlan as keyof typeof PLANS]?.name || defaultPlan}
                               </Badge>
+                              {(pendingUser.sameIpCount ?? 0) > 1 && (
+                                <Badge variant="outline" className="border-red-500/50 text-red-600 dark:text-red-400">
+                                  IP compartilhado ({pendingUser.sameIpCount} contas)
+                                </Badge>
+                              )}
                             </div>
                             <p className="text-sm text-muted-foreground">{pendingUser.email}</p>
                             <div className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground pt-1">
@@ -573,6 +584,12 @@ export default function AdminDashboard() {
                                 <span className="inline-flex items-center gap-1">
                                   <Phone className="h-3.5 w-3.5" />
                                   {pendingUser.phone}
+                                </span>
+                              )}
+                              {pendingUser.registrationIp && (
+                                <span className="inline-flex items-center gap-1 font-mono">
+                                  <Globe className="h-3.5 w-3.5" />
+                                  IP: {pendingUser.registrationIp}
                                 </span>
                               )}
                               <span>
@@ -694,6 +711,11 @@ export default function AdminDashboard() {
                                       Troca de senha pendente
                                     </Badge>
                                   )}
+                                  {(user.sameIpCount ?? 0) > 1 && (
+                                    <Badge variant="outline" className="border-red-500/50 text-red-600 dark:text-red-400">
+                                      IP compartilhado ({user.sameIpCount} contas)
+                                    </Badge>
+                                  )}
                                 </div>
                                 <p className="text-sm text-muted-foreground">{user.email}</p>
                                 <div className="mt-2 flex flex-wrap items-center gap-4 text-sm">
@@ -703,6 +725,12 @@ export default function AdminDashboard() {
                                   {user.phone && (
                                     <span className="text-muted-foreground">
                                       Tel: {user.phone}
+                                    </span>
+                                  )}
+                                  {user.registrationIp && (
+                                    <span className="inline-flex items-center gap-1 text-muted-foreground font-mono text-xs">
+                                      <Globe className="h-3.5 w-3.5" />
+                                      IP: {user.registrationIp}
                                     </span>
                                   )}
                                   <span className="text-muted-foreground">

@@ -2,6 +2,9 @@ import type { Express, RequestHandler } from "express";
 import session from "express-session";
 import connectPg from "connect-pg-simple";
 import { storage } from "./storage.js";
+import { db } from "./db.js";
+import { users, activityLogs } from "../shared/schema.js";
+import { and, eq, or } from "drizzle-orm";
 import { PLANS } from "../shared/plans.js";
 import { scrypt, randomBytes, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
@@ -12,6 +15,38 @@ const scryptAsync = promisify(scrypt);
 export function sanitizeUser<T extends { password?: unknown }>(user: T): Omit<T, "password"> {
     const { password: _password, ...safeUser } = user;
     return safeUser;
+}
+
+export function getClientIp(req: any): string | null {
+    const candidates = [
+        req.headers?.['x-vercel-forwarded-for'],
+        req.headers?.['x-forwarded-for'],
+        req.headers?.['x-real-ip'],
+        req.ip,
+        req.socket?.remoteAddress,
+    ];
+    for (const raw of candidates) {
+        if (!raw) continue;
+        const first = String(Array.isArray(raw) ? raw[0] : raw).split(',')[0]?.trim();
+        if (!first) continue;
+        const normalized = first.replace(/^::ffff:/i, '').slice(0, 64);
+        if (normalized) return normalized;
+    }
+    return null;
+}
+
+export function normalizeEmailCanonical(email: string): string {
+    const lowered = String(email || '').trim().toLowerCase();
+    const parts = lowered.split('@');
+    if (parts.length !== 2) return lowered;
+    let [local, domain] = parts;
+    if (domain === 'gmail.com' || domain === 'googlemail.com') {
+        domain = 'gmail.com';
+        local = local.split('+')[0].replace(/\./g, '');
+    } else {
+        local = local.split('+')[0];
+    }
+    return `${local}@${domain}`;
 }
 
 export async function hashPassword(password: string): Promise<string> {
@@ -96,13 +131,82 @@ export async function setupAuth(app: Express) {
                 });
             }
 
-            const existingUser = await storage.getUserByEmail(email);
+            const normalizedEmail = String(email).trim().toLowerCase();
+            const canonicalEmail = normalizeEmailCanonical(normalizedEmail);
+            const clientIp = getClientIp(req);
+            const userAgent = req.get?.('user-agent') || null;
+
+            const existingUser = await storage.getUserByEmail(normalizedEmail);
             if (existingUser) {
                 return res.status(400).json({ message: "Este e-mail já está cadastrado" });
             }
 
+            const existingEmails = await db.select({ id: users.id, email: users.email }).from(users);
+            const aliasMatch = existingEmails.find(
+                (row: { id: string; email: string }) => normalizeEmailCanonical(row.email) === canonicalEmail
+            );
+            if (aliasMatch) {
+                try {
+                    await db.insert(activityLogs).values({
+                        action: 'register_blocked_alias',
+                        resource: 'user',
+                        ipAddress: clientIp,
+                        userAgent,
+                        details: {
+                            email: normalizedEmail,
+                            canonicalEmail,
+                            matchedEmail: aliasMatch.email,
+                            plan,
+                        },
+                    });
+                } catch (logError) {
+                    console.error('Failed to log register_blocked_alias:', logError);
+                }
+                return res.status(400).json({
+                    code: "EMAIL_ALIAS_EXISTS",
+                    message: "Este e-mail (ou um alias da mesma caixa postal) já está cadastrado",
+                });
+            }
+
+            if (plan === 'free' && clientIp) {
+                const existingFreeByIp = await db
+                    .select({ id: users.id, email: users.email, approvalStatus: users.approvalStatus })
+                    .from(users)
+                    .where(
+                        and(
+                            eq(users.registrationIp, clientIp),
+                            or(eq(users.plan, 'free'), eq(users.requestedPlan, 'free'))
+                        )
+                    )
+                    .limit(1);
+
+                if (existingFreeByIp.length > 0) {
+                    try {
+                        await db.insert(activityLogs).values({
+                            action: 'register_blocked_ip',
+                            resource: 'user',
+                            ipAddress: clientIp,
+                            userAgent,
+                            details: {
+                                email: normalizedEmail,
+                                plan,
+                                matchedUserId: existingFreeByIp[0].id,
+                                matchedEmail: existingFreeByIp[0].email,
+                            },
+                        });
+                    } catch (logError) {
+                        console.error('Failed to log register_blocked_ip:', logError);
+                    }
+                    return res.status(403).json({
+                        code: "FREE_IP_LIMIT_REACHED",
+                        message:
+                            "Já existe uma conta gratuita associada a esta rede/IP. Para criar novas contas ou continuar usando, escolha um plano pago ou entre em contato com o suporte.",
+                    });
+                }
+            }
+
             const user = await storage.createUser({
-                email: String(email).trim().toLowerCase(),
+                email: normalizedEmail,
                 password: '',
                 firstName: String(firstName).trim(),
                 lastName: lastName ? String(lastName).trim() : '',
@@ -111,6 +215,7 @@ export async function setupAuth(app: Express) {
                 requestedPlan: plan,
                 approvalStatus: 'pending',
                 mustChangePassword: true,
+                registrationIp: clientIp,
                 planUpdatedAt: null,
                 apiUsage: 0,
                 apiLimit: 0,
@@ -120,6 +225,23 @@ export async function setupAuth(app: Express) {
                 emailNotifications: false,
                 whatsappNotifications: false,
             });
+
+            try {
+                await db.insert(activityLogs).values({
+                    userId: user.id,
+                    action: 'register_user',
+                    resource: 'user',
+                    resourceId: user.id,
+                    ipAddress: clientIp,
+                    userAgent,
+                    details: {
+                        email: user.email,
+                        requestedPlan: plan,
+                    },
+                });
+            } catch (logError) {
+                console.error('Failed to log register_user:', logError);
+            }
 
             res.status(201).json({
                 pendingApproval: true,

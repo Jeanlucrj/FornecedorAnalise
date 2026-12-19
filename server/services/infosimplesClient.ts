@@ -45,19 +45,20 @@ async function executeInfosimplesRequest(
   url: string,
   token: string,
   servicePath: string,
-  params: Record<string, any>
+  params: Record<string, any>,
+  timeoutSeconds = 45
 ): Promise<{ result: InfosimplesResponse | null; shouldRetry: boolean }> {
   try {
     const response = await axios.post(
       url,
       {
         token,
-        timeout: 90,
+        timeout: timeoutSeconds,
         ...params,
       },
       {
         headers: { 'Content-Type': 'application/json' },
-        timeout: 105000,
+        timeout: (timeoutSeconds + 7) * 1000,
       }
     );
 
@@ -111,15 +112,15 @@ export async function callInfosimples(
   if (!token) return null;
 
   const url = `https://api.infosimples.com/api/v2/consultas/${servicePath}`;
-  const firstAttempt = await executeInfosimplesRequest(url, token, servicePath, params);
+  const firstAttempt = await executeInfosimplesRequest(url, token, servicePath, params, 45);
   if (!firstAttempt.shouldRetry) {
     return firstAttempt.result;
   }
 
   console.log(`🔁 Infosimples retry [${servicePath}] after transient error...`);
-  await new Promise((resolve) => setTimeout(resolve, 2500));
+  await new Promise((resolve) => setTimeout(resolve, 1500));
 
-  const secondAttempt = await executeInfosimplesRequest(url, token, servicePath, params);
+  const secondAttempt = await executeInfosimplesRequest(url, token, servicePath, params, 35);
   return secondAttempt.result ?? firstAttempt.result;
 }
 

@@ -1,8 +1,9 @@
 {
+  "fluid": true,
   "functions": {
     "api/index.ts": {
       "includeFiles": "{server,shared}/**",
-      "maxDuration": 60
+      "maxDuration": 300
     }
   },
   "buildCommand": "npm run build",

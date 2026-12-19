@@ -49,6 +49,19 @@ export function normalizeEmailCanonical(email: string): string {
     return `${local}@${domain}`;
 }
 
+export function isRegistrationIpAllowlisted(clientIp: string | null): boolean {
+    if (!clientIp) return false;
+    const ip = clientIp.trim().replace(/^::ffff:/i, '');
+    if (process.env.NODE_ENV !== 'production' && (ip === '127.0.0.1' || ip === '::1')) {
+        return true;
+    }
+    const allowlist = (process.env.REGISTRATION_IP_ALLOWLIST || '')
+        .split(',')
+        .map((entry) => entry.trim().replace(/^::ffff:/i, ''))
+        .filter(Boolean);
+    return allowlist.includes(ip);
+}
+
 export async function hashPassword(password: string): Promise<string> {
     const salt = randomBytes(16).toString("hex");
     const buf = (await scryptAsync(password, salt, 64)) as Buffer;
@@ -134,6 +147,7 @@ export async function setupAuth(app: Express) {
             const normalizedEmail = String(email).trim().toLowerCase();
             const canonicalEmail = normalizeEmailCanonical(normalizedEmail);
             const clientIp = getClientIp(req);
+            const ipAllowlisted = isRegistrationIpAllowlisted(clientIp);
             const userAgent = req.get?.('user-agent') || null;
 
             const existingUser = await storage.getUserByEmail(normalizedEmail);
@@ -141,34 +155,36 @@ export async function setupAuth(app: Express) {
                 return res.status(400).json({ message: "Este e-mail já está cadastrado" });
             }
 
-            const existingEmails = await db.select({ id: users.id, email: users.email }).from(users);
-            const aliasMatch = existingEmails.find(
-                (row: { id: string; email: string }) => normalizeEmailCanonical(row.email) === canonicalEmail
-            );
-            if (aliasMatch) {
-                try {
-                    await db.insert(activityLogs).values({
-                        action: 'register_blocked_alias',
-                        resource: 'user',
-                        ipAddress: clientIp,
-                        userAgent,
-                        details: {
-                            email: normalizedEmail,
-                            canonicalEmail,
-                            matchedEmail: aliasMatch.email,
-                            plan,
-                        },
+            if (!ipAllowlisted) {
+                const existingEmails = await db.select({ id: users.id, email: users.email }).from(users);
+                const aliasMatch = existingEmails.find(
+                    (row: { id: string; email: string }) => normalizeEmailCanonical(row.email) === canonicalEmail
+                );
+                if (aliasMatch) {
+                    try {
+                        await db.insert(activityLogs).values({
+                            action: 'register_blocked_alias',
+                            resource: 'user',
+                            ipAddress: clientIp,
+                            userAgent,
+                            details: {
+                                email: normalizedEmail,
+                                canonicalEmail,
+                                matchedEmail: aliasMatch.email,
+                                plan,
+                            },
+                        });
+                    } catch (logError) {
+                        console.error('Failed to log register_blocked_alias:', logError);
+                    }
+                    return res.status(400).json({
+                        code: "EMAIL_ALIAS_EXISTS",
+                        message: "Este e-mail (ou um alias da mesma caixa postal) já está cadastrado",
                     });
-                } catch (logError) {
-                    console.error('Failed to log register_blocked_alias:', logError);
                 }
-                return res.status(400).json({
-                    code: "EMAIL_ALIAS_EXISTS",
-                    message: "Este e-mail (ou um alias da mesma caixa postal) já está cadastrado",
-                });
             }
 
-            if (plan === 'free' && clientIp) {
+            if (plan === 'free' && clientIp && !ipAllowlisted) {
                 const existingFreeByIp = await db
                     .select({ id: users.id, email: users.email, approvalStatus: users.approvalStatus })
                     .from(users)

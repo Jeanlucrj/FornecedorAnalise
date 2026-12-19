@@ -91,7 +91,7 @@ export default function RecentValidations() {
                 <div className="text-right">
                   <StatusBadge status={item.validation.status} />
                   <p className="text-xs text-muted-foreground mt-1" data-testid={`score-${index}`}>
-                    Score: {item.validation.score}{item.validation.cadastralStatus?.assessment?.incomplete && ' (parcial)'}
+                    Score: {item.validation.score}
                   </p>
                 </div>
               </div>

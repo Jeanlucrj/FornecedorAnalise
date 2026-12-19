@@ -29,7 +29,18 @@ class ScoringService {
       if (verified && Number.isFinite(score)) components.push({label, score, weight});
       else pending.push(label);
     };
-    const w = this.weights;
+    const hasVerifiedLegal = analysis.legalIssues?.verified === true;
+    const w: ScoringWeights = hasVerifiedLegal
+      ? this.weights
+      : {
+          cadastralStatus: 0.25,
+          financialHealth: 0.25,
+          certificates: 0.20,
+          legalIssues: 0,
+          companyAge: 0.05,
+          companySize: 0.05,
+          riskCompliance: 0.20,
+        };
     const status = String(supplier.legalStatus || '').trim().toUpperCase();
     add('Cadastro', ['ATIVA','BAIXADA','SUSPENSA','INAPTA','NULA'].includes(status),
       this.calculateCadastralScore(supplier, analysis.cadastralStatus), w.cadastralStatus);
@@ -62,8 +73,10 @@ class ScoringService {
         add(label, ['valid','expiring','expired','invalid'].includes(value),
           value === 'valid' ? 100 : value === 'expiring' ? 50 : 0, w.certificates / 5);
       }
-      const legal = analysis.legalIssues;
-      add('Processos judiciais', legal?.verified === true, this.calculateLegalScore(legal), w.legalIssues);
+      if (hasVerifiedLegal) {
+        const legal = analysis.legalIssues;
+        add('Processos judiciais', true, this.calculateLegalScore(legal), w.legalIssues);
+      }
       for (const key of ['ceis','cnep','workSlavery']) {
         const evidence = analysis.riskAnalysis?.evidence?.[key];
         add(key, evidence?.verified === true, evidence?.found ? 0 : 100, w.riskCompliance / 3);
@@ -71,15 +84,16 @@ class ScoringService {
     }
     const totalWeight = components.reduce((sum, item) => sum + item.weight, 0);
     const weightedSum = components.reduce((sum, item) => sum + item.score * item.weight, 0);
+    const coverage = Math.round(totalWeight * 10000) / 100;
     analysis.cadastralStatus ??= {};
     analysis.cadastralStatus.assessment = {
-      version: 2, coverage: Math.round(totalWeight * 10000) / 100, pending, quick,
+      version: 2, coverage, pending, quick,
       components: components.map(({label, score, weight}) => ({
         label, score, weight: Number((weight * 100).toFixed(2)),
         points: Number((score * weight / totalWeight).toFixed(2)),
         deduction: Number(((100 - score) * weight / totalWeight).toFixed(2))
       })),
-      incomplete: pending.length > 0 || quick
+      incomplete: quick || coverage < 60
     };
     let finalScore = totalWeight > 0 ? weightedSum / totalWeight : 0;
 
